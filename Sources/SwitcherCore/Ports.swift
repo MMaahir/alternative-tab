@@ -21,13 +21,13 @@ public protocol KeyboardEventSource: AnyObject {
     func stop()
 }
 
-/// Reads eligible windows on the current Space.
+/// Reads eligible windows across Spaces.
 /// Call on the main actor from the background refresh workflow.
 @MainActor
 public protocol WindowCatalog: AnyObject {
-    /// Returns a fresh snapshot of open, non-minimized windows on the current Space.
+    /// Returns a fresh snapshot of eligible open windows.
     /// The adapter runs cross-process queries off the main actor.
-    func currentSpaceWindows() async throws -> [WindowInfo]
+    func windows() async throws -> [WindowInfo]
 }
 
 /// Reports focus changes on the main actor using the catalog's window identifiers.

@@ -11,21 +11,17 @@ struct RecentWindows {
     private var list = RecentList()
     private var observedFocus: WindowID?
     private var promotion: Promotion?
-    private var awaitingSnapshot = true
     private(set) var space = UUID()
 
     var orderedWindows: [WindowInfo] { list.orderedWindows }
-    var canOpen: Bool { !awaitingSnapshot && !orderedWindows.isEmpty }
+    var canOpen: Bool { !orderedWindows.isEmpty }
 
     mutating func changeSpace() {
         space = UUID()
-        awaitingSnapshot = true
-        promotion = nil
     }
 
     mutating func applySnapshot(_ windows: [WindowInfo], for space: UUID) -> Bool {
         guard space == self.space else { return false }
-        awaitingSnapshot = false
         list.reconcile(with: windows)
         promotion?.priorOrder.reconcile(with: windows)
         if let observedFocus, windows.contains(where: { $0.id == observedFocus }) {

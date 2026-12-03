@@ -20,7 +20,7 @@ enum WindowAdapterError: LocalizedError {
         case .windowIdentityUnsupported:
             "This version of macOS does not provide the Accessibility API needed to identify windows."
         case .windowListUnavailable:
-            "Could not read the current Space's window list."
+            "Could not read the window list."
         case .windowUnavailable(let id):
             "Window \(id.rawValue) is no longer available."
         case .couldNotFocus(let id):
@@ -33,20 +33,42 @@ enum WindowAdapterError: LocalizedError {
 
 enum WindowAccessibility {
     private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private typealias CreateRemote = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
 
-    // Keep the image open for the lifetime of the cached function pointer.
-    private static let getWindow: GetWindow? = {
-        let path = "/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices"
-        guard let image = dlopen(path, RTLD_LAZY | RTLD_LOCAL) else { return nil }
-        guard let symbol = dlsym(image, "_AXUIElementGetWindow") else {
-            dlclose(image)
-            return nil
+    // Keep the image open for the lifetime of the cached function pointers.
+    private struct Symbols {
+        let getWindow: GetWindow?
+        let createRemote: CreateRemote?
+
+        init() {
+            let path = "/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices"
+            let image = dlopen(path, RTLD_LAZY | RTLD_LOCAL)
+            getWindow = image.flatMap { dlsym($0, "_AXUIElementGetWindow") }.map {
+                unsafeBitCast($0, to: GetWindow.self)
+            }
+            createRemote = image.flatMap { dlsym($0, "_AXUIElementCreateWithRemoteToken") }.map {
+                unsafeBitCast($0, to: CreateRemote.self)
+            }
         }
-        return unsafeBitCast(symbol, to: GetWindow.self)
-    }()
+    }
+
+    private static let symbols = Symbols()
+    static var canResolveRemoteWindows: Bool { symbols.createRemote != nil }
+
+    static func remoteWindow(pid: pid_t, elementID: UInt64) -> AXUIElement? {
+        guard let createRemote = symbols.createRemote else { return nil }
+
+        // HIServices expects a PID, a zero word, the Cocoa tag, and a local AX element ID.
+        var token = Data()
+        for field in [UInt32(bitPattern: pid), 0, 0x636F636F] {
+            withUnsafeBytes(of: field.littleEndian) { token.append(contentsOf: $0) }
+        }
+        withUnsafeBytes(of: elementID.littleEndian) { token.append(contentsOf: $0) }
+        return createRemote(token as CFData)?.takeRetainedValue()
+    }
 
     static func requireWindowIdentity() throws {
-        guard getWindow != nil else { throw WindowAdapterError.windowIdentityUnsupported }
+        guard symbols.getWindow != nil else { throw WindowAdapterError.windowIdentityUnsupported }
     }
 
     static func requirePermission() throws {
@@ -78,7 +100,7 @@ enum WindowAccessibility {
     }
 
     static func windowNumber(_ element: AXUIElement) throws -> CGWindowID? {
-        guard let getWindow else { throw WindowAdapterError.windowIdentityUnsupported }
+        guard let getWindow = symbols.getWindow else { throw WindowAdapterError.windowIdentityUnsupported }
         var number: CGWindowID = 0
         let result = getWindow(element, &number)
         try checkConnection(result)
@@ -95,6 +117,7 @@ enum WindowAccessibility {
     static func windows(of app: AXUIElement) throws -> [AXUIElement] {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
+        if result == .noValue || result == .attributeUnsupported { return [] }
         guard result == .success else { throw WindowAdapterError.accessibilityRequestFailed(result) }
         guard let windows = value as? [AXUIElement] else {
             throw WindowAdapterError.accessibilityRequestFailed(.failure)
@@ -102,7 +125,7 @@ enum WindowAccessibility {
         return windows
     }
 
-    static func standardWindowTitle(_ window: AXUIElement) throws -> String? {
+    static func standardWindowDetails(_ window: AXUIElement) throws -> (title: String, minimized: Bool)? {
         let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXMinimizedAttribute, kAXTitleAttribute]
         var rawValues: CFArray?
         let result = AXUIElementCopyMultipleAttributeValues(window, attributes as CFArray, [], &rawValues)
@@ -119,11 +142,10 @@ enum WindowAccessibility {
             }
         }
         guard values[0] as? String == kAXWindowRole,
-              values[1] as? String == kAXStandardWindowSubrole,
-              values[2] as? Bool != true
+              values[1] as? String == kAXStandardWindowSubrole
         else { return nil }
 
-        return values[3] as? String ?? ""
+        return (values[3] as? String ?? "", values[2] as? Bool == true)
     }
 
     static func focusedWindow(of app: AXUIElement) throws -> AXUIElement? {
