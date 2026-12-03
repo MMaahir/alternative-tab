@@ -28,15 +28,19 @@ public final class MacWindowCatalog: WindowCatalog {
     }
 
     private func readCatalog() async throws -> [WindowInfo] {
+        let apps = eligibleApps()
+        let eligiblePIDs = Set(apps.keys)
         let priorMinimized = minimizedNumbers
-        let initial = try await WindowAccessibility.run { try Inventory(minimizedNumbers: priorMinimized) }
+        let initial = try await WindowAccessibility.run {
+            try Inventory(eligiblePIDs: eligiblePIDs, minimizedNumbers: priorMinimized)
+        }
         let byOwner = Dictionary(grouping: initial.windows, by: \.pid)
-        let apps = eligibleApps(for: initial)
         let now = ContinuousClock.now
 
         let didRead = await withTaskGroup(of: AppSnapshot.self) { group in
-            for pid in apps.keys {
+            for (pid, app) in apps {
                 let windows = byOwner[pid] ?? []
+                guard !windows.isEmpty || (initial.includesAllSpaces && app.activationPolicy == .regular) else { continue }
                 let numbers = Set(windows.map(\.number))
                 let visible = Set(windows.filter(\.onScreen).map(\.number))
                 let offSpace = Set(windows.filter { initial.otherSpaces[$0.number] != nil }.map(\.number))
@@ -72,12 +76,18 @@ public final class MacWindowCatalog: WindowCatalog {
         }
 
         // AX reads can outlast a Space change or a window closing.
+        let latestApps = didRead ? eligibleApps() : apps
+        let latestPIDs = Set(latestApps.keys)
         let currentMinimized = minimizedNumbers
         let latest = didRead
-            ? try await WindowAccessibility.run { try Inventory(minimizedNumbers: currentMinimized) }
+            ? try await WindowAccessibility.run {
+                try Inventory(eligiblePIDs: latestPIDs, minimizedNumbers: currentMinimized)
+            }
             : initial
-        let latestApps = eligibleApps(for: latest)
-        appSnapshots = appSnapshots.filter { latestApps[$0.key] != nil }
+        let latestOwners = Set(latest.windows.map(\.pid))
+        appSnapshots = appSnapshots.filter { pid, _ in
+            latestOwners.contains(pid) || (latest.includesAllSpaces && latestApps[pid]?.activationPolicy == .regular)
+        }
         var cache: [WindowID: CachedWindow] = [:]
         var result: [WindowInfo] = []
 
@@ -122,16 +132,9 @@ public final class MacWindowCatalog: WindowCatalog {
         })
     }
 
-    private func eligibleApps(for inventory: Inventory) -> [pid_t: NSRunningApplication] {
-        let owners = Set(inventory.windows.map(\.pid))
-        var apps: [pid_t: NSRunningApplication] = [:]
-        for app in NSWorkspace.shared.runningApplications where app.isEligibleForWindowSwitching {
-            let pid = app.processIdentifier
-            if owners.contains(pid) || (inventory.includesAllSpaces && app.activationPolicy == .regular) {
-                apps[pid] = app
-            }
-        }
-        return apps
+    private func eligibleApps() -> [pid_t: NSRunningApplication] {
+        let apps = NSWorkspace.shared.runningApplications.filter(\.isEligibleForWindowSwitching)
+        return Dictionary(uniqueKeysWithValues: apps.map { ($0.processIdentifier, $0) })
     }
 
     private struct AppSnapshot: Sendable {
@@ -148,6 +151,7 @@ public final class MacWindowCatalog: WindowCatalog {
     private struct RemoteSearch: Sendable {
         var nextID: UInt64 = 0
         var retryAt: ContinuousClock.Instant = .now
+        var retryDelay: Duration = .seconds(5)
     }
 
     // The worker sets the timeout before publishing the element.
@@ -168,7 +172,7 @@ public final class MacWindowCatalog: WindowCatalog {
         let otherSpaces: [CGWindowID: WindowInfo.OtherSpace]
         let includesAllSpaces: Bool
 
-        init(minimizedNumbers: Set<CGWindowID>) throws {
+        init(eligiblePIDs: Set<pid_t>, minimizedNumbers: Set<CGWindowID>) throws {
             let spaces = WindowSpaces()
             let options: CGWindowListOption = spaces == nil ? .optionOnScreenOnly : .optionAll
             guard let entries = CGWindowListCopyWindowInfo(
@@ -177,10 +181,9 @@ public final class MacWindowCatalog: WindowCatalog {
                 throw WindowAdapterError.windowListUnavailable
             }
 
-            let ownPID = ProcessInfo.processInfo.processIdentifier
             windows = entries.compactMap { entry in
                 guard let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
-                      pid != ownPID,
+                      eligiblePIDs.contains(pid),
                       let number = entry[kCGWindowNumber as String] as? CGWindowID,
                       entry[kCGWindowLayer as String] as? Int == 0,
                       let bounds = entry[kCGWindowBounds as String] as? [String: Any],
@@ -220,7 +223,7 @@ public final class MacWindowCatalog: WindowCatalog {
             }
         }
 
-        for element in try WindowAccessibility.windows(of: app) {
+        for element in try WindowAccessibility.windows(of: app, includeMainAndFocused: !offSpace.isEmpty) {
             guard ContinuousClock.now < deadline else { throw WindowAdapterError.accessibilityRequestFailed(.cannotComplete) }
             WindowAccessibility.setTimeout(element)
             guard let number = try WindowAccessibility.windowNumber(element),
@@ -242,7 +245,8 @@ public final class MacWindowCatalog: WindowCatalog {
 
         var search = missing.contains(where: { previous[$0] != nil }) ? RemoteSearch() : search
         if !missing.isEmpty, ContinuousClock.now >= search.retryAt {
-            let scanDeadline = min(deadline, ContinuousClock.now + .milliseconds(100))
+            let scanDeadline = min(deadline, ContinuousClock.now + .milliseconds(25))
+            let remainingBeforeScan = missing.count
             while !missing.isEmpty, ContinuousClock.now < scanDeadline {
                 let elementID = search.nextID
                 search.nextID &+= 1
@@ -258,8 +262,9 @@ public final class MacWindowCatalog: WindowCatalog {
                     break
                 }
             }
-            // Some WindowServer surfaces have no AX window. Resume sparse scans without polling them every refresh.
-            search.retryAt = ContinuousClock.now + .seconds(15)
+            // Back off when consecutive scans make no progress. New window IDs restart the search.
+            search.retryAt = ContinuousClock.now + search.retryDelay
+            search.retryDelay = missing.count < remainingBeforeScan ? .seconds(5) : min(search.retryDelay * 3, .seconds(60))
         }
         return (details, search)
     }

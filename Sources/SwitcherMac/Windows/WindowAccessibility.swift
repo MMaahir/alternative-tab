@@ -114,7 +114,22 @@ enum WindowAccessibility {
         return result == .success ? value : nil
     }
 
-    static func windows(of app: AXUIElement) throws -> [AXUIElement] {
+    static func windows(of app: AXUIElement, includeMainAndFocused: Bool = false) throws -> [AXUIElement] {
+        if includeMainAndFocused {
+            // Some apps expose their key or main window even when AXWindows omits its Space.
+            let names = [kAXWindowsAttribute, kAXMainWindowAttribute, kAXFocusedWindowAttribute]
+            var values: CFArray?
+            let status = AXUIElementCopyMultipleAttributeValues(app, names as CFArray, [], &values)
+            if status == .success, let values = values as? [CFTypeRef], values.count == names.count {
+                var windows = values[0] as? [AXUIElement] ?? []
+                for value in values.dropFirst() where CFGetTypeID(value) == AXUIElementGetTypeID() {
+                    windows.append(value as! AXUIElement)
+                }
+                return windows
+            }
+            try checkConnection(status)
+        }
+
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
         if result == .noValue || result == .attributeUnsupported { return [] }
