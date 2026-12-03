@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 app="$PWD/build/Alternative Tab.app"
+owner_app="$HOME/Developer/alternative-tab/build/Alternative Tab.app"
 mkdir -p build
 demo_id="$(uuidgen | cut -c1-8)"
 scratch="$(mktemp -d "$PWD/build/.demo.XXXXXX")"
@@ -57,6 +58,7 @@ cleanup() {
     fi
     if "$documents_started"; then textedit close || status=1; fi
     if "$app_started"; then "$keys" quit "$app" || status=1; fi
+    if [[ -f "$scratch/restore-owner" ]]; then open "$owner_app" || status=1; fi
     rm -rf "$scratch"
     exit "$status"
 }
@@ -66,13 +68,14 @@ trap 'exit 143' TERM
 
 swiftc scripts/demo-keys.swift -o "$keys"
 "$keys" preflight
-if [[ ! -x "$app/Contents/MacOS/AlternativeTab" ]]; then
-    if ! scripts/bundle.sh; then
-        printf '%s\n' 'Build failed. Install the Swift 6.4 toolchain, then run scripts/bundle.sh.' >&2
-        exit 1
-    fi
+if ! codesign -dvv "$app" 2>&1 | grep '^Authority=' >/dev/null; then
+    scripts/bundle.sh
 fi
-"$keys" check-stopped "$app"
+if ! codesign -dvv "$app" 2>&1 | grep '^Authority=' >/dev/null; then
+    printf '%s\n' 'Set up a signing identity with scripts/setup-signing.sh, then rerun scripts/demo.sh.' >&2
+    exit 1
+fi
+"$keys" quit-copies "$app" "$owner_app" "$scratch/restore-owner"
 
 documents_started=true
 if ! textedit create; then

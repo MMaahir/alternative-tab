@@ -25,8 +25,10 @@ let escape: CGKeyCode = 53
 let commandFlags = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | UInt64(NX_DEVICELCMDKEYMASK))
 let shiftFlags = CGEventFlags(rawValue: CGEventFlags.maskShift.rawValue | UInt64(NX_DEVICELSHIFTKEYMASK))
 
+let eventSource = CGEventSource(stateID: .combinedSessionState)
+
 func post(_ key: CGKeyCode, down: Bool, flags: CGEventFlags) {
-    guard let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+    guard let event = CGEvent(keyboardEventSource: eventSource,
                               virtualKey: key, keyDown: down) else {
         fail("Could not create a keyboard event.")
     }
@@ -97,7 +99,7 @@ let operation = CommandLine.arguments[1]
 switch operation {
 case "preflight":
     preflight()
-case "check-stopped", "ready", "panel-visible", "quit":
+case "quit-copies", "ready", "panel-visible", "quit":
     let url = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
     let bundleID = Bundle(url: url)!.bundleIdentifier!
     func copies() -> [NSRunningApplication] {
@@ -107,9 +109,25 @@ case "check-stopped", "ready", "panel-visible", "quit":
         copies().first { $0.bundleURL?.resolvingSymlinksInPath().path == url.path }
     }
     switch operation {
-    case "check-stopped":
-        if app() != nil {
-            fail("Quit this copy of Alternative Tab before running the demo.")
+    case "quit-copies", "quit":
+        let running = operation == "quit-copies" ? copies() : copies().filter {
+            $0.bundleURL?.resolvingSymlinksInPath().path == url.path
+        }
+        if operation == "quit-copies" {
+            let ownerURL = URL(fileURLWithPath: CommandLine.arguments[3]).resolvingSymlinksInPath()
+            if running.contains(where: { $0.bundleURL?.resolvingSymlinksInPath().path == ownerURL.path }) {
+                try Data().write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
+            }
+        }
+        for copy in running {
+            _ = copy.terminate()
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while running.contains(where: { !$0.isTerminated }) {
+            guard ContinuousClock.now < deadline else {
+                fail("Alternative Tab did not quit.")
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
         }
     case "ready":
         waitForShortcut(in: app)
@@ -124,22 +142,15 @@ case "check-stopped", "ready", "panel-visible", "quit":
                                                  kCGNullWindowID) as? [[String: Any]] ?? []
         guard let pid = app()?.processIdentifier,
               windows.contains(where: {
-                  $0[kCGWindowOwnerPID as String] as? pid_t == pid &&
-                      $0[kCGWindowLayer as String] as? Int == NSWindow.Level.popUpMenu.rawValue
+                  guard $0[kCGWindowOwnerPID as String] as? pid_t == pid,
+                        let layer = $0[kCGWindowLayer as String] as? Int else { return false }
+                  // AppKit can place a floating NSPanel on the floating window layer.
+                  return layer == NSWindow.Level.floating.rawValue || layer == NSWindow.Level.popUpMenu.rawValue
               }) else {
             fail("Alternative Tab did not show its panel. Check the menu bar status and try again.")
         }
     default:
-        if let running = app() {
-            _ = running.terminate()
-            let deadline = ContinuousClock.now + .seconds(3)
-            while !running.isTerminated && ContinuousClock.now < deadline {
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
-            }
-            if !running.isTerminated {
-                fail("Alternative Tab did not quit.")
-            }
-        }
+        fail("Unknown app operation.")
     }
 case "quick", "cycle", "cancel":
     guard let front = NSWorkspace.shared.frontmostApplication,
@@ -156,9 +167,9 @@ case "quick", "cycle", "cancel":
     waitBriefly()
     switch operation {
     case "cycle":
-        Thread.sleep(forTimeInterval: 0.2)
+        Thread.sleep(forTimeInterval: 0.6)
         tap(tab)
-        waitBriefly()
+        Thread.sleep(forTimeInterval: 0.6)
         post(shift, down: true, flags: [commandFlags, shiftFlags])
         waitBriefly()
         tap(tab, flags: [commandFlags, shiftFlags])
