@@ -338,7 +338,10 @@ public final class MacWindowCatalog: WindowCatalog {
                 guard let candidate = WindowAccessibility.remoteWindow(pid: pid, elementID: elementID) else { continue }
                 WindowAccessibility.setTimeout(candidate)
                 do {
-                    guard let number = try WindowAccessibility.windowNumber(candidate), missing.contains(number) else { continue }
+                    guard let number = try WindowAccessibility.windowNumber(candidate),
+                          missing.contains(number),
+                          try WindowAccessibility.attribute(kAXRoleAttribute, of: candidate) as? String == kAXWindowRole
+                    else { continue }
                     try inspect(candidate, number: number)
                     missing.remove(number)
                 } catch {
