@@ -86,6 +86,12 @@ swift run window-probe activate <window-id>
 
 `list` prints eligible windows on the current Space with their IDs, app names, and titles. `watch` streams focus change events. `activate` focuses the window with the given ID.
 
+### Demo recording
+
+Run `scripts/demo.sh` to record Cmd+Tab and save a screenshot of the open panel in `demos/`. Move the pointer to the main display and leave the keyboard and mouse alone until the script finishes.
+
+Grant Accessibility and Screen & System Audio Recording to the app running the script. Allow it to control TextEdit if macOS asks. Grant Accessibility to `build/Alternative Tab.app` separately and select Cmd+Tab in its menu.
+
 ## Status
 
 Alternative Tab is an MVP. It lists open, non-minimized windows on the current Space only and shows app icons and window titles without window thumbnails.
