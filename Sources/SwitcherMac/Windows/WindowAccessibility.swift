@@ -121,6 +121,7 @@ enum WindowAccessibility {
             var values: CFArray?
             let status = AXUIElementCopyMultipleAttributeValues(app, names as CFArray, [], &values)
             if status == .success, let values = values as? [CFTypeRef], values.count == names.count {
+                try checkConnectionErrors(in: values)
                 var windows = values[0] as? [AXUIElement] ?? []
                 for value in values.dropFirst() where CFGetTypeID(value) == AXUIElementGetTypeID() {
                     windows.append(value as! AXUIElement)
@@ -148,14 +149,7 @@ enum WindowAccessibility {
         guard let values = rawValues as? [Any], values.count == attributes.count else {
             throw WindowAdapterError.accessibilityRequestFailed(.failure)
         }
-        for value in values {
-            let rawValue = value as CFTypeRef
-            guard CFGetTypeID(rawValue) == AXValueGetTypeID() else { continue }
-            var error = AXError.success
-            if AXValueGetValue(rawValue as! AXValue, .axError, &error) {
-                try checkConnection(error)
-            }
-        }
+        try checkConnectionErrors(in: values)
         guard values[0] as? String == kAXWindowRole,
               values[1] as? String == kAXStandardWindowSubrole
         else { return nil }
@@ -171,6 +165,17 @@ enum WindowAccessibility {
         let window = value as! AXUIElement
         setTimeout(window)
         return window
+    }
+
+    private static func checkConnectionErrors(in values: [Any]) throws {
+        for value in values {
+            let rawValue = value as CFTypeRef
+            guard CFGetTypeID(rawValue) == AXValueGetTypeID() else { continue }
+            var error = AXError.success
+            if AXValueGetValue(rawValue as! AXValue, .axError, &error) {
+                try checkConnection(error)
+            }
+        }
     }
 
     private static func checkConnection(_ result: AXError) throws {

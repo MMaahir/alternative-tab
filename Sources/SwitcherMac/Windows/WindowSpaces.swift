@@ -88,6 +88,28 @@ struct WindowSpaces: Sendable {
         return orderedSpaces.first { ids.contains($0.id) }?.label
     }
 
+    struct Cache: Sendable {
+        private struct Membership: Sendable {
+            let otherSpace: WindowInfo.OtherSpace?
+        }
+
+        // Refresh occasionally for changes that do not activate a Space.
+        let expiresAt = ContinuousClock.now + .seconds(30)
+        private let spaces = WindowSpaces()
+        private var memberships: [CGWindowID: Membership] = [:]
+
+        var includesAllSpaces: Bool { spaces != nil }
+
+        mutating func otherSpaces(for numbers: Set<CGWindowID>) -> [CGWindowID: WindowInfo.OtherSpace] {
+            guard let spaces else { return [:] }
+            memberships = memberships.filter { numbers.contains($0.key) }
+            for number in numbers where memberships[number] == nil {
+                memberships[number] = Membership(otherSpace: spaces.otherSpace(for: number))
+            }
+            return memberships.compactMapValues(\.otherSpace)
+        }
+    }
+
     static func frontWindow(_ number: CGWindowID, pid: pid_t) -> Bool {
         guard let symbols else { return false }
         var process = ProcessSerialNumber()
