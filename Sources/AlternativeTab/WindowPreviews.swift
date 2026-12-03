@@ -48,6 +48,11 @@ struct PreviewCache {
         order.removeAll { !ids.contains($0) }
         frames = frames.filter { ids.contains($0.key) }
     }
+
+    mutating func removeAll() {
+        order.removeAll()
+        frames.removeAll()
+    }
 }
 
 /// Owns the preview cache and one capture session per visible panel.
@@ -73,6 +78,9 @@ final class WindowPreviews {
         self.isAllowed = isAllowed
     }
 
+    /// The number of cached frames.
+    var cachedFrameCount: Int { cache.count }
+
     /// Cached frames for the snapshot, or nil to use the icon layout. Reads memory only.
     func cachedFrames(for windows: [WindowInfo]) -> [WindowID: CGImage]? {
         guard isAllowed else { return nil }
@@ -97,9 +105,7 @@ final class WindowPreviews {
         capture.start(
             windows: targets,
             onAccess: { [weak self] allowed in
-                guard let self, allowed != self.isAllowed else { return }
-                self.isAllowed = allowed
-                self.onAccessChange?(allowed)
+                self?.updateAccess(allowed)
             },
             onFrame: { [weak self] id, frame in
                 guard let self, self.capturing, self.session == current else { return }
@@ -115,5 +121,24 @@ final class WindowPreviews {
         capturing = false
         session += 1
         capture.stop()
+    }
+
+    /// Drops frames for windows missing from the recent list. Reads memory only.
+    func retain(_ windows: [WindowInfo]) {
+        cache.retain(Set(windows.map(\.id)))
+    }
+
+    /// Ends the current session and drops every cached frame.
+    func clear() {
+        stop()
+        cache.removeAll()
+    }
+
+    /// Records a Screen Recording check. Losing access ends capture and drops every cached frame.
+    func updateAccess(_ allowed: Bool) {
+        if !allowed { clear() }
+        guard allowed != isAllowed else { return }
+        isAllowed = allowed
+        onAccessChange?(allowed)
     }
 }

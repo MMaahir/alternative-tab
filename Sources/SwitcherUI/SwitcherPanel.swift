@@ -133,9 +133,12 @@ public final class SwitcherPanel {
         }
     }
 
-    /// Removes the panel from the screen.
+    /// Removes the panel from the screen and drops its tiles, so no window frames stay in memory.
     public func hide() {
         panel.orderOut(nil)
+        tiles.forEach { $0.removeFromSuperview() }
+        tiles = []
+        selectedIndex = nil
     }
 
     private func applySelection(index: Int) {
