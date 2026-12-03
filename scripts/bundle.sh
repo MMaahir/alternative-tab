@@ -26,7 +26,7 @@ install -m 644 Resources/Info.plist "$staged_app/Contents/Info.plist"
 if [[ -z ${SIGN_IDENTITY+x} ]]; then
     SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk -F '"' '
         $2 == "Alternative Tab Local Signing" && !found {
-            split($1, fields)
+            split($1, fields, " ")
             print fields[2]
             found = 1
         }
