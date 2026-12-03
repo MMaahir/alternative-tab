@@ -150,11 +150,18 @@ enum WindowAccessibility {
             throw WindowAdapterError.accessibilityRequestFailed(.failure)
         }
         try checkConnectionErrors(in: values)
-        guard values[0] as? String == kAXWindowRole,
-              values[1] as? String == kAXStandardWindowSubrole
-        else { return nil }
+        guard values[0] as? String == kAXWindowRole else { return nil }
+        let subrole = values[1] as? String
+        let minimized = values[2] as? Bool == true
+        if subrole != kAXStandardWindowSubrole {
+            // TextEdit reports minimized document windows as dialogs.
+            guard minimized, subrole == kAXDialogSubrole,
+                  let button = try attribute(kAXMinimizeButtonAttribute, of: window),
+                  CFGetTypeID(button) == AXUIElementGetTypeID()
+            else { return nil }
+        }
 
-        return (values[3] as? String ?? "", values[2] as? Bool == true)
+        return (values[3] as? String ?? "", minimized)
     }
 
     static func focusedWindow(of app: AXUIElement) throws -> AXUIElement? {

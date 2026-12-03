@@ -61,36 +61,49 @@ public final class MacWindowActivator: WindowActivator {
         let app = WindowAccessibility.application(pid: window.pid)
         let (target, number) = try findWindow(window, in: app, cached: cached)
         let isOnAnotherSpace = WindowSpaces()?.otherSpace(for: number) != nil
-        if try WindowAccessibility.attribute(kAXMinimizedAttribute, of: target) as? Bool == true {
+        let wasMinimized = try WindowAccessibility.attribute(kAXMinimizedAttribute, of: target) as? Bool == true
+        if wasMinimized {
             let restored = AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
             guard restored == .success else { throw WindowAdapterError.accessibilityRequestFailed(restored) }
         }
 
-        if isOnAnotherSpace {
-            guard WindowSpaces.frontWindow(number, pid: window.pid) else {
-                throw WindowAdapterError.couldNotFocus(window.id)
-            }
-
-            // The window server starts a Space transition before AX can raise the target.
-            let deadline = ContinuousClock.now + .seconds(1)
-            while WindowSpaces()?.otherSpace(for: number) != nil {
-                guard ContinuousClock.now < deadline else { throw WindowAdapterError.couldNotFocus(window.id) }
-                Thread.sleep(forTimeInterval: 0.025)
-            }
+        if isOnAnotherSpace, !WindowSpaces.frontWindow(number, pid: window.pid) {
+            throw WindowAdapterError.couldNotFocus(window.id)
         }
 
-        // Pick the main window before app activation, then raise and focus it.
-        AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
-        if !runningApp.isActive {
-            let requestedActivation = runningApp.activate(options: [])
-            let madeFrontmost = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            guard requestedActivation || madeFrontmost == .success else {
+        // Raising the window can start the transition for an already active app.
+        let deadline = ContinuousClock.now + .seconds(1)
+        let canRetry = isOnAnotherSpace || wasMinimized
+        while true {
+            do {
+                if try raiseAndCheckFocus(target, number: number, app: app, runningApp: runningApp, id: window.id),
+                   !isOnAnotherSpace || WindowSpaces()?.otherSpace(for: number) == nil {
+                    return
+                }
+            } catch WindowAdapterError.accessibilityRequestFailed(.cannotComplete)
+                where canRetry && ContinuousClock.now < deadline {
+                // A restoring window can stop answering AX during the animation.
+            }
+            guard canRetry, ContinuousClock.now < deadline else {
                 throw WindowAdapterError.couldNotFocus(window.id)
             }
+            Thread.sleep(forTimeInterval: 0.075)
+        }
+    }
+
+    nonisolated private static func raiseAndCheckFocus(
+        _ target: AXUIElement, number: CGWindowID, app: AXUIElement, runningApp: NSRunningApplication, id: WindowID
+    ) throws -> Bool {
+        // Pick the main window before app activation, then raise and focus it.
+        AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        if try WindowAccessibility.attribute(kAXFrontmostAttribute, of: app) as? Bool != true {
+            let requestedActivation = runningApp.activate(options: [])
+            let madeFrontmost = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            guard requestedActivation || madeFrontmost == .success else { return false }
         }
 
         let raised = AXUIElementPerformAction(target, kAXRaiseAction as CFString)
-        guard raised != .invalidUIElement else { throw WindowAdapterError.windowUnavailable(window.id) }
+        guard raised != .invalidUIElement else { throw WindowAdapterError.windowUnavailable(id) }
         guard raised == .success else { throw WindowAdapterError.accessibilityRequestFailed(raised) }
 
         // Some windows expose these attributes as read-only. Verify the result below.
@@ -99,10 +112,8 @@ public final class MacWindowActivator: WindowActivator {
         AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
 
         guard let focused = try WindowAccessibility.focusedWindow(of: app),
-              let number = try WindowAccessibility.windowNumber(focused),
-              WindowAccessibility.id(pid: window.pid, number: number) == window.id,
-              try WindowAccessibility.attribute(kAXFrontmostAttribute, of: app) as? Bool == true
-        else { throw WindowAdapterError.couldNotFocus(window.id) }
+              try WindowAccessibility.windowNumber(focused) == number else { return false }
+        return try WindowAccessibility.attribute(kAXFrontmostAttribute, of: app) as? Bool == true
     }
 
     nonisolated private static func findWindow(
