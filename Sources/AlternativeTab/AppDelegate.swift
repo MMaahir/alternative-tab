@@ -5,7 +5,7 @@ import SwitcherMac
 import SwitcherUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Status {
         case needsAccess
         case starting
@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var status: Status = .needsAccess
     private var statusItem: NSStatusItem?
+    private var launchAtLoginItem: NSMenuItem?
     private var useOptionTab = UserDefaults.standard.bool(forKey: optionShortcutKey)
     private var accessibilityTrusted = false
     private var permissionTimer: Timer?
@@ -320,6 +321,7 @@ extension AppDelegate {
     private func updateMenu() {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.delegate = self
 
         let title: String
         switch status {
@@ -358,6 +360,7 @@ extension AppDelegate {
             "Use Option+Tab instead of Cmd+Tab", action: #selector(toggleShortcut), to: menu
         )
         shortcut.state = useOptionTab ? .on : .off
+        launchAtLoginItem = addItem("Launch at login", action: #selector(toggleLaunchAtLogin), to: menu)
         menu.addItem(.separator())
 
         let quit = NSMenuItem(
@@ -374,6 +377,15 @@ extension AppDelegate {
         item.target = self
         menu.addItem(item)
         return item
+    }
+
+    // The system can change the login item outside the app, so read it each time the menu opens.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        launchAtLoginItem?.state = LaunchAtLogin.menuState
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        LaunchAtLogin.toggle()
     }
 
     @objc private func openAccessibilitySettings() {
