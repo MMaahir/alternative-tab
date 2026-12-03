@@ -30,11 +30,12 @@ struct WindowProbe {
         case _ where arguments.count == 2 && arguments[0] == "activate":
             let id = arguments[1]
             run {
-                let windows = try await MacWindowCatalog().currentSpaceWindows()
+                let catalog = MacWindowCatalog()
+                let windows = try await catalog.currentSpaceWindows()
                 guard let window = windows.first(where: { $0.id.rawValue == id }) else {
                     throw ProbeError.windowNotFound(id)
                 }
-                try await MacWindowActivator().activate(window)
+                try await MacWindowActivator(catalog: catalog).activate(window)
                 write("activated\t\(id)", to: .standardOutput)
             }
         default:

@@ -6,28 +6,28 @@ import SwitcherCore
 @MainActor
 public final class MacWindowCatalog: WindowCatalog {
     private static let fallbackInterval: Duration = .seconds(5)
-    private static var knownWindows: [WindowID: CachedWindow] = [:]
-    private static var successfulReads: [pid_t: AppSnapshot] = [:]
-    private static var refresh: Task<[WindowInfo], any Error>?
+    private var knownWindows: [WindowID: CachedWindow] = [:]
+    private var successfulReads: [pid_t: AppSnapshot] = [:]
+    private var refresh: Task<[WindowInfo], any Error>?
 
     public init() {}
 
     public func currentSpaceWindows() async throws -> [WindowInfo] {
         try WindowAccessibility.requireWindowIdentity()
         try WindowAccessibility.requirePermission()
-        if let refresh = Self.refresh { return try await refresh.value }
+        if let refresh { return try await refresh.value }
 
-        let refresh = Task { try await Self.readCurrentSpace() }
-        Self.refresh = refresh
-        defer { Self.refresh = nil }
-        return try await refresh.value
+        let task = Task { try await readCurrentSpace() }
+        refresh = task
+        defer { refresh = nil }
+        return try await task.value
     }
 
-    static func cachedWindow(for id: WindowID) -> CachedWindow? {
+    func cachedWindow(for id: WindowID) -> CachedWindow? {
         knownWindows[id]
     }
 
-    private static func readCurrentSpace() async throws -> [WindowInfo] {
+    private func readCurrentSpace() async throws -> [WindowInfo] {
         let initialWindows = try await WindowAccessibility.run {
             try Self.windowList(options: .optionOnScreenOnly)
         }
@@ -45,7 +45,7 @@ public final class MacWindowCatalog: WindowCatalog {
                 let numbers = Set(windows.map(\.number))
                 if let previous = successfulReads[pid],
                    previous.numbers == numbers,
-                   now - previous.completedAt < fallbackInterval {
+                   now - previous.completedAt < Self.fallbackInterval {
                     continue
                 }
 

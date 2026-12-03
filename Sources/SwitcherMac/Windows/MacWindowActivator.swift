@@ -9,10 +9,13 @@ public final class MacWindowActivator: WindowActivator {
         let completion: CheckedContinuation<Void, any Error>
     }
 
+    private let catalog: MacWindowCatalog
     private var pending: Request?
     private var isActivating = false
 
-    public init() {}
+    public init(catalog: MacWindowCatalog) {
+        self.catalog = catalog
+    }
 
     public func activate(_ window: WindowInfo) async throws {
         try Task.checkCancellation()
@@ -46,7 +49,7 @@ public final class MacWindowActivator: WindowActivator {
               runningApp.bundleIdentifier == window.bundleIdentifier || window.bundleIdentifier == nil
         else { throw WindowAdapterError.windowUnavailable(window.id) }
 
-        let cached = MacWindowCatalog.cachedWindow(for: window.id)
+        let cached = catalog.cachedWindow(for: window.id)
         try await WindowAccessibility.run {
             try Self.activate(window, in: runningApp, cached: cached)
         }
