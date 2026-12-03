@@ -1,15 +1,18 @@
 import AppKit
 import ApplicationServices
 import SwitcherCore
+import Synchronization
 
 @MainActor
 public final class MacWindowActivator: WindowActivator {
     private struct Request {
         let window: WindowInfo
+        let generation: UInt64
         let completion: CheckedContinuation<Void, any Error>
     }
 
     private let catalog: MacWindowCatalog
+    private let activationGeneration = Atomic<UInt64>(0)
     private var pending: Request?
     private var isActivating = false
 
@@ -19,9 +22,10 @@ public final class MacWindowActivator: WindowActivator {
 
     public func activate(_ window: WindowInfo) async throws {
         try Task.checkCancellation()
+        let generation = activationGeneration.wrappingAdd(1, ordering: .relaxed).newValue
         try await withCheckedThrowingContinuation { completion in
             pending?.completion.resume(throwing: CancellationError())
-            pending = Request(window: window, completion: completion)
+            pending = Request(window: window, generation: generation, completion: completion)
             guard !isActivating else { return }
             isActivating = true
             Task { await processRequests() }
@@ -32,16 +36,17 @@ public final class MacWindowActivator: WindowActivator {
         while let request = pending {
             pending = nil
             do {
-                try await performActivation(request.window)
+                try await performActivation(request.window, generation: request.generation)
                 request.completion.resume()
             } catch {
-                request.completion.resume(throwing: error)
+                let isSuperseded = activationGeneration.load(ordering: .relaxed) != request.generation
+                request.completion.resume(throwing: isSuperseded ? CancellationError() : error)
             }
         }
         isActivating = false
     }
 
-    private func performActivation(_ window: WindowInfo) async throws {
+    private func performActivation(_ window: WindowInfo, generation: UInt64) async throws {
         try WindowAccessibility.requireWindowIdentity()
         try WindowAccessibility.requirePermission()
         guard let runningApp = NSRunningApplication(processIdentifier: window.pid),
@@ -51,12 +56,15 @@ public final class MacWindowActivator: WindowActivator {
 
         let cached = catalog.cachedWindow(for: window.id)
         try await WindowAccessibility.run {
-            try Self.activate(window, in: runningApp, cached: cached)
+            try Self.activate(window, in: runningApp, cached: cached, isSuperseded: {
+                self.activationGeneration.load(ordering: .relaxed) != generation
+            })
         }
     }
 
     nonisolated private static func activate(
-        _ window: WindowInfo, in runningApp: NSRunningApplication, cached: MacWindowCatalog.CachedWindow?
+        _ window: WindowInfo, in runningApp: NSRunningApplication, cached: MacWindowCatalog.CachedWindow?,
+        isSuperseded: () -> Bool
     ) throws {
         let app = WindowAccessibility.application(pid: window.pid)
         let (target, number) = try findWindow(window, in: app, cached: cached)
@@ -67,6 +75,7 @@ public final class MacWindowActivator: WindowActivator {
             guard restored == .success else { throw WindowAdapterError.accessibilityRequestFailed(restored) }
         }
 
+        guard !isSuperseded() else { throw CancellationError() }
         if isOnAnotherSpace, !WindowSpaces.frontWindow(number, pid: window.pid) {
             throw WindowAdapterError.couldNotFocus(window.id)
         }
@@ -75,6 +84,7 @@ public final class MacWindowActivator: WindowActivator {
         let deadline = ContinuousClock.now + .seconds(1)
         let canRetry = isOnAnotherSpace || wasMinimized
         while true {
+            guard !isSuperseded() else { throw CancellationError() }
             do {
                 if try raiseAndCheckFocus(target, number: number, app: app, runningApp: runningApp, id: window.id),
                    !isOnAnotherSpace || WindowSpaces()?.otherSpace(for: number) == nil {
@@ -88,6 +98,7 @@ public final class MacWindowActivator: WindowActivator {
                 throw WindowAdapterError.couldNotFocus(window.id)
             }
             Thread.sleep(forTimeInterval: 0.075)
+            guard !isSuperseded() else { throw CancellationError() }
         }
     }
 
