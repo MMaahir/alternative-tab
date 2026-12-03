@@ -23,6 +23,15 @@ staged_app="$staging/Alternative Tab.app"
 mkdir -p "$staged_app/Contents/MacOS"
 install -m 755 "$bin_dir/AlternativeTab" "$staged_app/Contents/MacOS/AlternativeTab"
 install -m 644 Resources/Info.plist "$staged_app/Contents/Info.plist"
+if [[ -z ${SIGN_IDENTITY+x} ]]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk -F '"' '
+        $2 == "Alternative Tab Local Signing" && !found {
+            split($1, fields)
+            print fields[2]
+            found = 1
+        }
+    ')"
+fi
 codesign --force --sign "${SIGN_IDENTITY:--}" "$staged_app"
 codesign --verify --strict "$staged_app"
 

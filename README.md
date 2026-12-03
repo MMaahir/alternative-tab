@@ -30,15 +30,15 @@ scripts/run.sh
 
 `scripts/run.sh` builds `build/Alternative Tab.app`, quits any running copy, and opens the new bundle. Pass `--debug` to build and launch a debug bundle instead. To build the bundle without launching it, run `scripts/bundle.sh` or `scripts/bundle.sh --debug`.
 
-By default, `scripts/bundle.sh` signs the app ad hoc. Because macOS can tie Accessibility grants to the binary hash, a rebuild can cause macOS to ignore an earlier grant. If that happens, open System Settings > Privacy & Security > Accessibility, remove Alternative Tab, and add it again.
+Run `scripts/setup-signing.sh` once to create the Alternative Tab Local Signing identity in your login keychain. macOS may ask you to approve the change. Both build scripts use this identity automatically. Sign with it before granting Accessibility access so macOS can recognize the app across rebuilds.
 
-If you have a local code-signing identity, pass its name or hash in `SIGN_IDENTITY` when running either script:
+Without the local identity, the scripts sign the app ad hoc. A rebuild can invalidate a grant for an ad-hoc build. If you already granted access to an ad-hoc build, remove Alternative Tab from System Settings > Privacy & Security > Accessibility and add it again after switching identities.
+
+Set `SIGN_IDENTITY` to override automatic signing:
 
 ```sh
 SIGN_IDENTITY="Your Signing Identity" scripts/run.sh
 ```
-
-Signing each build with the same identity helps macOS keep the Accessibility grant across rebuilds.
 
 ## Permissions
 
