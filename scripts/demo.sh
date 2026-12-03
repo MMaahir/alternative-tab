@@ -3,11 +3,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 app="$PWD/build/Alternative Tab.app"
-owner_app="$HOME/Developer/alternative-tab/build/Alternative Tab.app"
 mkdir -p build
 demo_id="$(uuidgen | cut -c1-8)"
 scratch="$(mktemp -d "$PWD/build/.demo.XXXXXX")"
 keys="$scratch/demo-keys"
+restore_paths="$scratch/restore-paths"
 front_document="Demo C ($demo_id)"
 documents_started=false
 app_started=false
@@ -25,6 +25,10 @@ on run argv
             repeat with letter in {"A", "B", "C"}
                 set demoText to "Demo " & letter
                 make new document with properties {name:demoText & suffix, text:demoText}
+            end repeat
+            repeat with letter in {"A", "B", "C"}
+                set demoName to "Demo " & letter & suffix
+                set index of window demoName to 1
             end repeat
             return
         else if operation is "focus" then
@@ -48,9 +52,9 @@ APPLESCRIPT
 }
 
 cleanup() {
-    local status=$?
+    local status=$? path
     trap - EXIT
-    trap '' INT TERM
+    trap '' HUP INT TERM
     if "$keys_started"; then "$keys" release || status=1; fi
     if [[ -n "$recording_pid" ]]; then
         kill -TERM "$recording_pid" 2>/dev/null || true
@@ -58,11 +62,16 @@ cleanup() {
     fi
     if "$documents_started"; then textedit close || status=1; fi
     if "$app_started"; then "$keys" quit "$app" || status=1; fi
-    if [[ -f "$scratch/restore-owner" ]]; then open "$owner_app" || status=1; fi
+    if [[ -f "$restore_paths" ]]; then
+        while IFS= read -r -d '' path; do
+            open -n "$path" || status=1
+        done < "$restore_paths"
+    fi
     rm -rf "$scratch"
     exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -75,7 +84,7 @@ if ! codesign -dvv "$app" 2>&1 | grep '^Authority=' >/dev/null; then
     printf '%s\n' 'Set up a signing identity with scripts/setup-signing.sh, then rerun scripts/demo.sh.' >&2
     exit 1
 fi
-"$keys" quit-copies "$app" "$owner_app" "$scratch/restore-owner"
+"$keys" quit-copies "$app" "$restore_paths"
 
 documents_started=true
 if ! textedit create; then
@@ -83,6 +92,7 @@ if ! textedit create; then
     exit 1
 fi
 printf '%s\n' 'Opened three demo documents in TextEdit.'
+textedit focus
 app_started=true
 open -g -n "$app"
 "$keys" ready "$app"
@@ -91,7 +101,6 @@ mkdir -p demos
 timestamp="$(date +%Y%m%d-%H%M%S)-$demo_id"
 video="$PWD/demos/$timestamp.mov"
 screenshot="$PWD/demos/$timestamp-panel.png"
-textedit focus
 screencapture -v -V 12 -D 1 "$video" &
 recording_pid=$!
 sleep 2

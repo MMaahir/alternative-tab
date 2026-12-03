@@ -113,17 +113,29 @@ case "quit-copies", "ready", "panel-visible", "quit":
         let running = operation == "quit-copies" ? copies() : copies().filter {
             $0.bundleURL?.resolvingSymlinksInPath().path == url.path
         }
+        let restoreFile: FileHandle?
         if operation == "quit-copies" {
-            let ownerURL = URL(fileURLWithPath: CommandLine.arguments[3]).resolvingSymlinksInPath()
-            if running.contains(where: { $0.bundleURL?.resolvingSymlinksInPath().path == ownerURL.path }) {
-                try Data().write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
-            }
+            let restoreURL = URL(fileURLWithPath: CommandLine.arguments[3])
+            try Data().write(to: restoreURL)
+            restoreFile = try FileHandle(forWritingTo: restoreURL)
+        } else {
+            restoreFile = nil
         }
-        for copy in running {
-            _ = copy.terminate()
+        var pending = running.map { copy in
+            let path = copy.bundleURL?.resolvingSymlinksInPath().path
+            return (copy: copy, path: copy.terminate() ? path : nil)
         }
+        var recordedPaths = Set<String>()
         let deadline = ContinuousClock.now + .seconds(3)
-        while running.contains(where: { !$0.isTerminated }) {
+        while !pending.isEmpty {
+            pending = try pending.filter { entry in
+                guard entry.copy.isTerminated else { return true }
+                if let restoreFile, let path = entry.path, recordedPaths.insert(path).inserted {
+                    try restoreFile.write(contentsOf: Data("\(path)\0".utf8))
+                }
+                return false
+            }
+            if pending.isEmpty { break }
             guard ContinuousClock.now < deadline else {
                 fail("Alternative Tab did not quit.")
             }
