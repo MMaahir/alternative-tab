@@ -14,6 +14,9 @@ public final class SwitcherPanel {
     private var tiles: [WindowRow] = []
     private var selectedIndex: Int?
 
+    public var onHover: ((Int) -> Void)?
+    public var onClick: ((Int) -> Void)?
+
     public init() {
         panel = OverlayPanel(
             contentRect: .zero,
@@ -28,7 +31,7 @@ public final class SwitcherPanel {
             .transient, .ignoresCycle,
         ]
         panel.hidesOnDeactivate = false
-        panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -91,6 +94,8 @@ public final class SwitcherPanel {
                     height: tileHeight
                 )
             )
+            tile.onHover = { [weak self] in self?.onHover?(index) }
+            tile.onClick = { [weak self] in self?.onClick?(index) }
             grid.addSubview(tile)
             return tile
         }

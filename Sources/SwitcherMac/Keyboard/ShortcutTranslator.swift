@@ -16,11 +16,19 @@ struct ShortcutTranslator {
     private static let escape: Int64 = 53
     private static let chordModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
 
+    private enum Arrow: Int64 {
+        case left = 123
+        case right = 124
+
+        var bit: UInt8 { self == .left ? 1 : 2 }
+    }
+
     private let modifier: CGEventFlags
     private let modifierKeyCodes: (Int64, Int64)
     private(set) var isActive = false
     private var consumedTabDown = false
     private var consumedEscapeDown = false
+    private var consumedArrows: UInt8 = 0
 
     init(shortcut: ShortcutConfig) {
         modifier = shortcut.modifier == .command ? .maskCommand : .maskAlternate
@@ -64,12 +72,17 @@ struct ShortcutTranslator {
                 consumedEscapeDown = false
                 return Decision(cancellation, consume: true)
             }
+            if let arrow = Arrow(rawValue: keyCode), consumedArrows & arrow.bit != 0 {
+                consumedArrows &= ~arrow.bit
+                return Decision(cancellation, consume: true)
+            }
             return Decision(cancellation)
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             let event: ShortcutEvent? = isActive ? .cancel : nil
             resetInteraction()
             consumedTabDown = false
             consumedEscapeDown = false
+            consumedArrows = 0
             return Decision(event)
         default:
             return Decision()
@@ -95,6 +108,7 @@ struct ShortcutTranslator {
             guard canOpen() else { return Decision() }
             consumedTabDown = true
             consumedEscapeDown = false
+            consumedArrows = 0
             isActive = true
             return Decision(.open(backwards: backwards), consume: true)
         case Self.escape:
@@ -104,11 +118,24 @@ struct ShortcutTranslator {
             consumedEscapeDown = false
             guard isActive else { return Decision() }
             consumedEscapeDown = true
-            isActive = false
+            resetInteraction()
             return Decision(.cancel, consume: true)
         default:
-            // Unrelated keys such as Cmd+Q still go to the focused app.
-            return Decision()
+            guard let arrow = Arrow(rawValue: keyCode) else {
+                // Unrelated keys such as Cmd+Q still go to the focused app.
+                return Decision()
+            }
+            let held = consumedArrows & arrow.bit != 0
+            if isAutorepeat {
+                // Consume repeats of an arrow we consumed, even after the interaction ends.
+                guard held else { return Decision() }
+                guard isActive else { return Decision(consume: true) }
+            } else {
+                consumedArrows &= ~arrow.bit
+                guard isActive else { return Decision() }
+            }
+            consumedArrows |= arrow.bit
+            return Decision(arrow == .left ? .previous : .next, consume: true)
         }
     }
 }

@@ -58,6 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.panel = panel
         super.init()
         keyboard.setCanOpen(false)
+        panel.onHover = { [weak self] index in self?.handleSession(.select(index: index)) }
+        panel.onClick = { [weak self] index in self?.handleSession(.click(index: index)) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -283,6 +285,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if session.state == .idle {
             showDelay?.cancel()
             showDelay = nil
+            if previousState == .showing, case .click = input {
+                keyboard.resetInteraction()
+            }
         }
 
         for effect in effects {

@@ -9,6 +9,8 @@ The open-source [AltTab](https://github.com/lwouis/alt-tab-macos) app under GPL-
 Hold Cmd and press Tab to open the panel. After 150 ms, the panel displays each window's app icon and title. Badges mark minimized windows and windows on another Space.
 
 - Press Tab to select the next window and Shift+Tab to select the previous one.
+- Use Right and Left to move the selection, or move the pointer over a tile.
+- Click a tile to focus its window and close the panel immediately.
 - Release Cmd to focus the selected window. The switcher restores minimized windows and switches Spaces when needed.
 - Press Escape to close the panel without changing focus.
 - Release Cmd within 150 ms to switch to the previous window without opening the panel.

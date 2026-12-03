@@ -6,11 +6,18 @@ final class WindowRow: NSView {
     var isSelected = false {
         didSet { needsDisplay = true }
     }
+    var onHover: (() -> Void)?
+    var onClick: (() -> Void)?
 
     override var isFlipped: Bool { true }
 
     init(window: WindowInfo, icon: NSImage?, frame: NSRect) {
         super.init(frame: frame)
+
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseMoved],
+            owner: self, userInfo: nil
+        ))
 
         let iconSize = min(48, frame.width)
         let iconView = NSImageView()
@@ -63,6 +70,21 @@ final class WindowRow: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("WindowRow requires a window snapshot")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // The tile handles clicks on its icon, title, and badges.
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseMoved(with event: NSEvent) {
+        onHover?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -12,6 +12,8 @@ public struct SwitcherSession: Sendable {
         case next
         case previous
         case showDelayElapsed
+        case select(index: Int)
+        case click(index: Int)
         case commit
         case cancel
     }
@@ -50,6 +52,16 @@ public struct SwitcherSession: Sendable {
             let step = input == .next ? 1 : items.count - 1
             selectedIndex = (selectedIndex + step) % items.count
             return state == .showing ? [.updateSelection(index: selectedIndex)] : []
+
+        case (.showing, .select(let index)):
+            guard items.indices.contains(index), index != selectedIndex else { return [] }
+            selectedIndex = index
+            return [.updateSelection(index: index)]
+
+        case (.showing, .click(let index)):
+            guard items.indices.contains(index) else { return [] }
+            selectedIndex = index
+            return handle(.commit)
 
         case (.pending, .commit), (.showing, .commit),
              (.pending, .cancel), (.showing, .cancel):

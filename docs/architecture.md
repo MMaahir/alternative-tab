@@ -39,6 +39,8 @@ showing --- cancel -----------------> idle      (hide panel)
 
 While pending, Tab changes the selection in memory. While showing, a selection change also updates the highlight. The app starts the roughly 150 ms timer on entry to pending. On commit or cancel, it retires that timer so an old timeout cannot show a panel in a later session.
 
+During a shortcut interaction, Left and Right send the same inputs as Shift+Tab and Tab. The panel tracks mouse movement while the current app retains keyboard focus. Hover selects a tile by index in the session snapshot. A click commits that index, and the app resets the keyboard interaction so releasing the modifier has no effect.
+
 ## One Cmd+Tab interaction
 
 1. The keyboard adapter reads a lock-free flag before it consumes the first Cmd+Tab press. The app enables the flag when there is a current snapshot with at least one eligible window. When the flag is off, the chord passes through. When it is on, the adapter delivers `ShortcutEvent.open` on the main actor. Subsequent Tab presses produce `next` or `previous` while the configured modifier is held.
