@@ -44,6 +44,8 @@ SIGN_IDENTITY="Your Signing Identity" scripts/run.sh
 
 Alternative Tab needs Accessibility access to capture the global shortcut and to list and focus windows in other apps. If access is missing at launch, the app asks macOS to prompt for it and adds a menu item that opens System Settings > Privacy & Security > Accessibility.
 
+If Alternative Tab keeps asking for Accessibility access while System Settings shows it as allowed, the entry belongs to an older build with a different signature. Run `tccutil reset Accessibility dev.local.alternative-tab` in Terminal, then relaunch Alternative Tab and grant access once.
+
 The app does not need Screen Recording permission because it shows app icons and window titles instead of window previews. Alternative Tab runs outside the App Sandbox and is not on the App Store.
 
 ## How it works
