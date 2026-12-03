@@ -9,24 +9,28 @@ private func window(_ name: String) -> WindowInfo {
 
 private struct ActivationFailure: Error {}
 
-@Test func newSpaceStaysClosedUntilItsOwnSnapshotArrives() {
+@Test func spaceChangeKeepsRecencyAndLetsThePanelReopenImmediately() {
     var recent = RecentWindows()
     let oldSpace = recent.space
     let first = window("first")
     let second = window("second")
+    let otherDesktop = WindowInfo(
+        id: second.id, pid: second.pid, appName: second.appName, title: second.title,
+        otherSpace: .desktop(1), isMinimized: true
+    )
+
     #expect(!recent.canOpen)
-    let appliedOldSpace = recent.applySnapshot([first], for: oldSpace)
-    #expect(appliedOldSpace)
-    #expect(recent.canOpen)
+    let appliedInitialSnapshot = recent.applySnapshot([first, second], for: oldSpace)
+    #expect(appliedInitialSnapshot)
+    recent.recordFocus(second.id)
     recent.changeSpace()
-    #expect(!recent.canOpen)
+    #expect(recent.canOpen)
+    #expect(recent.orderedWindows == [second, first])
     let appliedStaleSnapshot = recent.applySnapshot([first], for: oldSpace)
     #expect(!appliedStaleSnapshot)
-    #expect(!recent.canOpen)
-    let appliedNewSpace = recent.applySnapshot([second], for: recent.space)
-    #expect(appliedNewSpace)
-    #expect(recent.orderedWindows == [second])
-    #expect(recent.canOpen)
+    let appliedNewSnapshot = recent.applySnapshot([first, otherDesktop], for: recent.space)
+    #expect(appliedNewSnapshot)
+    #expect(recent.orderedWindows == [otherDesktop, first])
 }
 
 @Test func activationFailureRestoresOrderWithLatestWindowMetadata() {

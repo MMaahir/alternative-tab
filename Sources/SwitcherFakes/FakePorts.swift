@@ -33,7 +33,7 @@ public final class FakeWindowCatalog: WindowCatalog {
         self.windows = windows
     }
 
-    public func currentSpaceWindows() async throws -> [WindowInfo] {
+    public func windows() async throws -> [WindowInfo] {
         windows
     }
 }

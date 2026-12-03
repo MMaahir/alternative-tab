@@ -11,7 +11,7 @@ struct WindowProbe {
         switch arguments {
         case ["list"]:
             run {
-                for window in try await MacWindowCatalog().currentSpaceWindows() {
+                for window in try await MacWindowCatalog().windows() {
                     printWindow(window)
                 }
             }
@@ -31,7 +31,7 @@ struct WindowProbe {
             let id = arguments[1]
             run {
                 let catalog = MacWindowCatalog()
-                let windows = try await catalog.currentSpaceWindows()
+                let windows = try await catalog.windows()
                 guard let window = windows.first(where: { $0.id.rawValue == id }) else {
                     throw ProbeError.windowNotFound(id)
                 }
@@ -80,7 +80,7 @@ struct WindowProbe {
         var errorDescription: String? {
             switch self {
             case .windowNotFound(let id):
-                "Window \(id) is unavailable on the current Space. Run window-probe list to get current IDs."
+                "Window \(id) is unavailable. Run window-probe list to get current IDs."
             }
         }
     }

@@ -45,9 +45,9 @@ import Testing
     let second = SampleWindow.make(id: "second")
     let catalog = FakeWindowCatalog(windows: [second, first])
 
-    #expect(try await catalog.currentSpaceWindows() == [second, first])
+    #expect(try await catalog.windows() == [second, first])
     catalog.windows = [first]
-    #expect(try await catalog.currentSpaceWindows() == [first])
+    #expect(try await catalog.windows() == [first])
 }
 
 @MainActor

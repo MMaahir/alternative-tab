@@ -1,15 +1,15 @@
 # Alternative Tab
 
-Alternative Tab is a macOS menu bar app that replaces Cmd+Tab with a Windows-style window switcher. Built-in Cmd+Tab switches between apps, while Alternative Tab switches between individual open windows on the current Space in most-recently-used order.
+Alternative Tab is a macOS menu bar app that replaces Cmd+Tab with a Windows-style window switcher. Built-in Cmd+Tab switches between apps, while Alternative Tab switches between individual windows across Spaces and displays in most-recently-used order.
 
 The open-source [AltTab](https://github.com/lwouis/alt-tab-macos) app under GPL-3.0 inspired Alternative Tab, which implements the switcher from scratch with no copied code.
 
 ## Usage
 
-Hold Cmd and press Tab to open the panel. After 150 ms, the panel displays each window's app icon and title.
+Hold Cmd and press Tab to open the panel. After 150 ms, the panel displays each window's app icon and title. Badges mark minimized windows and windows on another Space.
 
 - Press Tab to select the next window and Shift+Tab to select the previous one.
-- Release Cmd to focus the selected window.
+- Release Cmd to focus the selected window. The switcher restores minimized windows and switches Spaces when needed.
 - Press Escape to close the panel without changing focus.
 - Release Cmd within 150 ms to switch to the previous window without opening the panel.
 
@@ -84,7 +84,7 @@ swift run window-probe watch
 swift run window-probe activate <window-id>
 ```
 
-`list` prints eligible windows on the current Space with their IDs, app names, and titles. `watch` streams focus change events. `activate` focuses the window with the given ID.
+`list` prints eligible windows with their IDs, app names, and titles. `watch` streams focus change events. `activate` focuses the window with the given ID.
 
 ### Demo recording
 
@@ -94,7 +94,7 @@ Grant Accessibility and Screen & System Audio Recording to the app running the s
 
 ## Status
 
-Alternative Tab is an MVP. It lists open, non-minimized windows on the current Space only and shows app icons and window titles without window thumbnails.
+Alternative Tab lists standard windows across Spaces and displays, including minimized windows. Apps hidden with Cmd+H stay out of the list. If macOS lacks a private API needed for cross-Space support, the app lists visible windows on the active Spaces. Tiles show app icons, titles, and Space or minimized badges.
 
 ## License
 

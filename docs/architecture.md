@@ -18,9 +18,11 @@ Each open window has a `WindowID` that stays the same while the window exists. T
 
 A focus event moves the window ID to the front, even if the catalog has yet to supply metadata. The next catalog snapshot updates metadata and preserves the order of IDs it contains. A window appears in the switcher once it has metadata. The list drops IDs absent from the snapshot and appends windows it sees for the first time in catalog order. The session uses its own snapshot, so a background refresh cannot move the selected row during an interaction.
 
+The catalog matches CoreGraphics window IDs against standard Accessibility windows, including minimized windows. It reads the active Space on each display and assigns a badge to windows on inactive Spaces. If an app's Accessibility window list omits an inactive window, the catalog checks the app's main and focused windows and the cached elements. It searches for the remaining elements in short background passes. Searches that make no progress run less often. It refreshes per-app Accessibility metadata on a five-second interval or when window membership or visibility changes. If macOS lacks a private symbol for the expanded catalog, the adapter lists visible windows on the active Spaces.
+
 At startup, the app starts the focus observer and seeds the recent list from the catalog's front-to-back snapshot before enabling the shortcut. It refreshes the catalog every second, when the active Space changes, and when focus moves to a window missing from the list. If a refresh is running, the app queues a single follow-up. After a successful refresh, it puts the last window reported by the focus observer first if the snapshot contains it. The app retains that ID even when the window is missing from a snapshot. A failed refresh keeps the existing list and reports the error in the menu.
 
-On a Space change, the app clears the session, hides the panel, and resets the keyboard interaction on the tap thread. It discards queued shortcut events and refresh results from before the change. The shortcut can open again once the app applies a snapshot for the new Space that contains at least one window.
+On a Space change, the app clears the session, hides the panel, and resets the keyboard interaction on the tap thread. It discards queued shortcut events and refresh results from before the change. The last list stays available while the app refreshes badges for the new Space.
 
 ## Session states
 
@@ -43,7 +45,7 @@ While pending, Tab changes the selection in memory. While showing, a selection c
 2. The app reads the recent window list from memory and passes it to `SwitcherSession.Input.open`. The session chooses the starting window and enters pending.
 3. If the delay expires first, the app sends `showDelayElapsed`. The session returns `showPanel` with the snapshot and the current selection. The app passes both to the panel.
 4. If Cmd is released before the delay, `commit` returns `activate` while the panel is still hidden. If the panel is showing, the app hides it before calling the activator. Escape sends `cancel` and leaves focus alone. If another keystroke or modifier change shows Cmd is already up, the adapter cancels the interaction. While the interaction is active, a watchdog checks the session's modifier flags every 250 ms so the adapter can cancel even if no more keystrokes arrive.
-5. The app moves the chosen window to the front of the recent list before starting activation in a task. A second shortcut can use that order while macOS is still changing focus. If activation fails, the app restores the prior order with any refreshed window metadata. Cancellation, a newer activation, a newer focus notification, or a Space change prevents that rollback.
+5. The app moves the chosen window to the front of the recent list before starting activation in a task. A second shortcut can use that order while macOS is still changing focus. If activation fails, the app restores the prior order with any refreshed window metadata. Cancellation, a newer activation, or a newer focus notification prevents that rollback. The activator restores a minimized target first. For an inactive Space, it asks WindowServer to front the exact window and waits for the Space to become active before raising the window through Accessibility and verifying focus.
 
 ## Performance rules
 
@@ -51,9 +53,9 @@ The CGEventTap callback sees every system-wide keystroke. Translate the keystrok
 
 Keep the eligible window list current through background refreshes and focus notifications. Opening the panel reads only in-memory data. An Accessibility query to a hung app can stall for seconds. Run cross-process window queries off the main actor and apply their results on it.
 
-## MVP scope
+## Window scope
 
-List only open, non-minimized windows on the current macOS Space. Each row shows an app icon and the window title. Live thumbnails and Screen Recording permission are outside the MVP.
+The switcher lists standard windows on every Space and display in one recency list. It includes minimized windows and excludes apps hidden with Cmd+H. The panel opens on the display under the pointer. Tiles show app icons and titles, with badges for minimized windows and inactive Spaces.
 
 Cmd+Tab is the default shortcut. Option+Tab is the fallback if the system intercepts Cmd+Tab. Both modes use Shift to cycle backward.
 

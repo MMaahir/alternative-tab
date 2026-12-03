@@ -152,11 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func spaceDidChange() {
-        keyboard.setCanOpen(false)
         keyboard.resetInteraction()
         resetSession()
-        activation?.cancel()
-        activation = nil
         recent.changeSpace()
         requestRefresh()
     }
@@ -181,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             guard !Task.isCancelled, space == self.recent.space else { return }
             do {
-                let windows = try await self.catalog.currentSpaceWindows()
+                let windows = try await self.catalog.windows()
                 guard !Task.isCancelled, self.recent.applySnapshot(windows, for: space) else { return }
                 self.keyboard.setCanOpen(self.recent.canOpen)
                 let recovered = self.catalogError != nil
