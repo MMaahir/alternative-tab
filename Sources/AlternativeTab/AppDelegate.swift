@@ -108,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Checks Screen Recording off the main thread while previews are on, so losing access
     /// drops cached frames before the next panel opens. The panel opening path never runs it.
+    /// It only reports lost access. A stale allowed result must not undo a loss a capture reported.
     private func checkScreenCaptureAccess() {
         guard previews.isAllowed, screenCaptureCheck == nil else { return }
         let checker = permissionChecker
@@ -115,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let allowed = await Task.detached { checker.isScreenCaptureAllowed() }.value
             guard let self else { return }
             self.screenCaptureCheck = nil
-            self.previews.updateAccess(allowed)
+            if !allowed { self.previews.updateAccess(false) }
         }
     }
 
