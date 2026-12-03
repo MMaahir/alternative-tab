@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private static let optionShortcutKey = "useOptionTab"
+    private static let requestedScreenCaptureKey = "requestedScreenRecording"
 
     private let keyboard: MacKeyboardEventSource
     private let catalog: any WindowCatalog
@@ -24,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let activator: any WindowActivator
     private let permissionChecker: MacPermissionChecker
     private let panel: SwitcherPanel
+    private let previews: WindowPreviews
     private let logger = Logger(subsystem: "AlternativeTab", category: "Application")
 
     private var status: Status = .needsAccess
@@ -49,7 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focusObserver: any FocusObserver,
         activator: any WindowActivator,
         permissionChecker: MacPermissionChecker,
-        panel: SwitcherPanel
+        panel: SwitcherPanel,
+        previews: WindowPreviews
     ) {
         self.keyboard = keyboard
         self.catalog = catalog
@@ -57,7 +60,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.activator = activator
         self.permissionChecker = permissionChecker
         self.panel = panel
+        self.previews = previews
         super.init()
+        previews.onAccessChange = { [weak self] _ in self?.updateMenu() }
         keyboard.setCanOpen(false)
         panel.onHover = { [weak self] index in self?.handleSession(.select(index: index)) }
         panel.onClick = { [weak self] index in self?.handleSession(.click(index: index)) }
@@ -212,6 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.handleShortcut(event)
             }
             status = .active
+            requestScreenCaptureOnce()
         } catch {
             if error == .tapCreationFailed {
                 if !permissionChecker.isAccessibilityTrusted() {
@@ -246,7 +252,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session = SwitcherSession()
         showDelay?.cancel()
         showDelay = nil
+        previews.stop()
         panel.hide()
+    }
+
+    /// Asks for Screen Recording the first time the shortcut works. The menu offers it afterward.
+    private func requestScreenCaptureOnce() {
+        let defaults = UserDefaults.standard
+        guard !previews.isAllowed, !defaults.bool(forKey: Self.requestedScreenCaptureKey) else { return }
+        defaults.set(true, forKey: Self.requestedScreenCaptureKey)
+        permissionChecker.requestScreenCaptureAccess()
     }
 
     private func handleShortcut(_ event: ShortcutEvent) {
@@ -294,10 +309,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for effect in effects {
             switch effect {
             case .showPanel(let items, let index):
-                panel.show(items: items, selectedIndex: index)
+                panel.show(items: items, selectedIndex: index, previews: previews.cachedFrames(for: items))
+                // Capture starts after the panel is on screen and never delays it.
+                previews.start(for: items) { [weak panel] id, frame in
+                    panel?.updatePreview(frame, for: id)
+                }
             case .updateSelection(let index):
                 panel.updateSelection(index: index)
             case .hidePanel:
+                previews.stop()
                 panel.hide()
             case .activate(let window):
                 let id = recent.beginActivation(of: window.id)
@@ -355,6 +375,10 @@ extension AppDelegate {
             break
         }
 
+        if !previews.isAllowed {
+            addItem("Allow Screen Recording for previews…", action: #selector(openScreenCaptureSettings), to: menu)
+        }
+
         menu.addItem(.separator())
         let shortcut = addItem(
             "Use Option+Tab instead of Cmd+Tab", action: #selector(toggleShortcut), to: menu
@@ -390,6 +414,11 @@ extension AppDelegate {
 
     @objc private func openAccessibilitySettings() {
         permissionChecker.openAccessibilitySettings()
+    }
+
+    @objc private func openScreenCaptureSettings() {
+        permissionChecker.requestScreenCaptureAccess()
+        permissionChecker.openScreenCaptureSettings()
     }
 
     @objc private func retry() {

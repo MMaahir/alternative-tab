@@ -20,4 +20,21 @@ public final class MacPermissionChecker: PermissionChecker {
         else { return }
         NSWorkspace.shared.open(url)
     }
+
+    /// Reads Screen Recording access. The check can take several milliseconds.
+    public func isScreenCaptureAllowed() -> Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    /// Asks macOS to show its Screen Recording prompt and add the app to the list in System Settings.
+    /// macOS shows the prompt once. Later calls do nothing visible.
+    public func requestScreenCaptureAccess() {
+        CGRequestScreenCaptureAccess()
+    }
+
+    public func openScreenCaptureSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        else { return }
+        NSWorkspace.shared.open(url)
+    }
 }

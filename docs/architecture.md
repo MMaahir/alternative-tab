@@ -5,8 +5,8 @@ Alternative Tab is a macOS menu bar utility. Hold Cmd and press Tab to cycle thr
 ## What each target does
 
 - `SwitcherCore` owns the data and decisions. `WindowInfo` describes a window. `RecentList` tracks which windows were used most recently. `SwitcherSession` decides what happens during one interaction. `ShortcutConfig` selects the modifier key.
-- `SwitcherMac` implements the interfaces, called ports, that Core defines. The keyboard event source listens for the shortcut. The window catalog lists eligible windows. The focus observer reports which window gained focus. The activator focuses a chosen window. The permission checker reads Accessibility trust and opens System Settings.
-- `SwitcherUI` owns the floating panel and the window rows. The panel leaves keyboard focus with the current app. The selected row is highlighted.
+- `SwitcherMac` implements the interfaces, called ports, that Core defines. The keyboard event source listens for the shortcut. The window catalog lists eligible windows. The focus observer reports which window gained focus. The activator focuses a chosen window. The permission checker reads Accessibility trust and Screen Recording access and opens System Settings. The preview capture adapter streams small frames of on-screen windows with ScreenCaptureKit.
+- `SwitcherUI` owns the floating panel and the window tiles. The panel leaves keyboard focus with the current app. The selected tile is highlighted. With previews on, each tile has a preview area above its icon and title.
 - `AlternativeTab` creates the adapters, Core values, and panel. It manages permissions, refreshes the recent window list, routes shortcut events, and applies session effects on the main actor. The menu shows the current status and stores the shortcut preference in UserDefaults.
 - `SwitcherFakes` implements all five ports with in-memory data for tests and UI development. `SwitcherCoreTests` tests Core without macOS integrations.
 
@@ -55,9 +55,23 @@ The CGEventTap callback sees every system-wide keystroke. Translate the keystrok
 
 Keep the eligible window list current through background refreshes and focus notifications. Opening the panel reads only in-memory data. An Accessibility query to a hung app can stall for seconds. Run cross-process window queries off the main actor and apply their results on it.
 
+## Window previews
+
+Previews need Screen Recording access. The capture adapter lives in `SwitcherMac/Previews`. `WindowPreviews` in the app target owns the frame cache and the capture session for each visible panel. It reaches the adapter through a small protocol, so tests can use a fake.
+
+1. On `showPanel`, the app reads cached frames from memory and shows the panel. Tiles without a cached frame show the app icon in the preview area. If the last access check failed, the panel uses the icon and title layout.
+2. After the panel is on screen, the app starts a capture session for up to 16 windows from the front of the snapshot. Windows on other Spaces and minimized windows are skipped and keep their cached frame or icon.
+3. The adapter checks access off the main thread, then lists on-screen windows. It starts one ScreenCaptureKit stream per window at up to 5 frames per second and at most 400 by 240 pixels. It copies each frame and delivers it on the main actor. Unchanged windows send no new frames.
+4. Each new frame updates its tile and the cache. The cache keeps the newest frame for up to 24 windows, about 10 MB at most. It drops windows that leave the recent list.
+5. On `hidePanel`, a session reset, or a Space change, the app stops every stream. Each panel session has a number. Frames from an earlier session are dropped, even if they arrive after a new panel opens. A stream that finishes starting after its session ended stops itself. If a window closes during capture, its stream ends and the tile keeps the last frame.
+
+No capture runs while the panel is hidden. The cache only holds the last frames from earlier panel sessions, so a window's first preview appears a moment after the panel opens.
+
+The app asks for Screen Recording once, the first time the shortcut starts working. After that, the menu offers `Allow Screen Recording for previews…`, which opens System Settings. The access check takes a few milliseconds, so it runs at launch and in the background each time the panel opens, never on the show path.
+
 ## Window scope
 
-The switcher lists standard windows on every Space and display in one recency list. It includes minimized windows and excludes apps hidden with Cmd+H. The panel opens on the display under the pointer. Tiles show app icons and titles, with badges for minimized windows and inactive Spaces.
+The switcher lists standard windows on every Space and display in one recency list. It includes minimized windows and excludes apps hidden with Cmd+H. The panel opens on the display under the pointer. Tiles show window previews, app icons, and titles, with badges for minimized windows and inactive Spaces.
 
 Cmd+Tab is the default shortcut. Option+Tab is the fallback if the system intercepts Cmd+Tab. Both modes use Shift to cycle backward.
 

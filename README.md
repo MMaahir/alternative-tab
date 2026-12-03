@@ -6,7 +6,7 @@ The open-source [AltTab](https://github.com/lwouis/alt-tab-macos) app under GPL-
 
 ## Usage
 
-Hold Cmd and press Tab to open the panel. After 150 ms, the panel displays each window's app icon and title. Badges mark minimized windows and windows on another Space.
+Hold Cmd and press Tab to open the panel. After 150 ms, the panel displays each window with a live preview, its app icon, and its title. Badges mark minimized windows and windows on another Space.
 
 - Press Tab to select the next window and Shift+Tab to select the previous one.
 - Use Right and Left to move the selection, or move the pointer over a tile.
@@ -50,11 +50,15 @@ Alternative Tab needs Accessibility access to capture the global shortcut and to
 
 If Alternative Tab keeps asking for Accessibility access while System Settings shows it as allowed, the entry belongs to an older build with a different signature. Run `tccutil reset Accessibility dev.local.alternative-tab` in Terminal, then relaunch Alternative Tab and grant access once.
 
-The app does not need Screen Recording permission because it shows app icons and window titles instead of window previews. Alternative Tab runs outside the App Sandbox and is not on the App Store.
+Window previews need Screen Recording access. The app asks for it once, after the shortcut starts working. If you skip it, tiles show app icons and titles, and everything else works. To turn previews on later, choose `Allow Screen Recording for previews…` in the menu, turn on Alternative Tab in System Settings > Privacy & Security > Screen & System Audio Recording, and reopen the app if macOS asks.
+
+If you build the app yourself and previews stop after a rebuild, run `tccutil reset ScreenCapture dev.local.alternative-tab` and grant access again.
+
+Alternative Tab runs outside the App Sandbox and is not on the App Store.
 
 ## How it works
 
-`SwitcherCore` owns the recent-window list and session state machine with Swift and Foundation only. `SwitcherMac` reads shortcuts through a `CGEventTap` and uses CoreGraphics and Accessibility to list windows, track focus changes, and activate the chosen window. `SwitcherUI` draws the floating panel without taking keyboard focus. `AlternativeTab` connects those targets in an `LSUIElement` menu bar app and refreshes windows in the background so opening the panel reads only in-memory data.
+`SwitcherCore` owns the recent-window list and session state machine with Swift and Foundation only. `SwitcherMac` reads shortcuts through a `CGEventTap` and uses CoreGraphics and Accessibility to list windows, track focus changes, and activate the chosen window. `SwitcherMac` also captures window previews with ScreenCaptureKit while the panel is open. `SwitcherUI` draws the floating panel without taking keyboard focus. `AlternativeTab` connects those targets in an `LSUIElement` menu bar app and refreshes windows in the background so opening the panel reads only in-memory data.
 
 Read [docs/architecture.md](docs/architecture.md) for the session state machine and window ordering rules.
 
@@ -98,7 +102,7 @@ Grant Accessibility and Screen & System Audio Recording to the app running the s
 
 ## Status
 
-Alternative Tab lists standard windows across Spaces and displays, including minimized windows. Apps hidden with Cmd+H stay out of the list. If macOS lacks a private API needed for cross-Space support, the app lists visible windows on the active Spaces. Tiles show app icons, titles, and Space or minimized badges.
+Alternative Tab lists standard windows across Spaces and displays, including minimized windows. Apps hidden with Cmd+H stay out of the list. If macOS lacks a private API needed for cross-Space support, the app lists visible windows on the active Spaces. Tiles show live window previews with Screen Recording access, plus app icons, titles, and Space or minimized badges. Without that access, tiles show icons and titles only.
 
 ## License
 
