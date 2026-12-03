@@ -17,6 +17,8 @@ Hold Cmd and press Tab to open the panel. After 150 ms, the panel displays each 
 
 To leave macOS Cmd+Tab alone, click the menu bar icon and turn on `Use Option+Tab instead of Cmd+Tab`. Shift+Tab reverses direction in both modes.
 
+To open Alternative Tab when you log in, turn on `Launch at login` in the same menu. The checkmark always shows the setting in System Settings > General > Login Items. If macOS asks for approval, turn the app on in that pane.
+
 ## Requirements
 
 - macOS 26 or later
