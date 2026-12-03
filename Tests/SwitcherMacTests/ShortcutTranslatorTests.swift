@@ -190,7 +190,19 @@ func horizontalArrowsCycleOnlyDuringAnInteraction(key: Int64, event: ShortcutEve
 
     translator.resetInteraction()
 
-    #expect(translator.handle(.keyUp, keyCode: key, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyUp, keyCode: key, flags: .maskCommand) == .init(consume: true))
     #expect(translator.handle(.keyDown, keyCode: key, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyUp, keyCode: key, flags: .maskCommand) == .init())
     #expect(translator.handle(.flagsChanged, keyCode: 55) == .init())
+}
+
+@Test func arrowHeldPastCommitKeepsItsRepeatsAndRelease() {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    #expect(translator.handle(.keyDown, keyCode: 124, flags: .maskCommand) == .init(.next, consume: true))
+    #expect(translator.handle(.flagsChanged, keyCode: 55, flags: []) == .init(.commit))
+    #expect(translator.handle(.keyDown, keyCode: 124, flags: [], isAutorepeat: true) == .init(consume: true))
+    #expect(translator.handle(.keyUp, keyCode: 124, flags: []) == .init(consume: true))
+    #expect(translator.handle(.keyDown, keyCode: 124, flags: []) == .init())
 }

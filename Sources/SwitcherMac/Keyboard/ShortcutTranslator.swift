@@ -43,7 +43,6 @@ struct ShortcutTranslator {
 
     mutating func resetInteraction() {
         isActive = false
-        consumedArrows = 0
     }
 
     mutating func handle(
@@ -83,6 +82,7 @@ struct ShortcutTranslator {
             resetInteraction()
             consumedTabDown = false
             consumedEscapeDown = false
+            consumedArrows = 0
             return Decision(event)
         default:
             return Decision()
@@ -108,6 +108,7 @@ struct ShortcutTranslator {
             guard canOpen() else { return Decision() }
             consumedTabDown = true
             consumedEscapeDown = false
+            consumedArrows = 0
             isActive = true
             return Decision(.open(backwards: backwards), consume: true)
         case Self.escape:
@@ -120,13 +121,21 @@ struct ShortcutTranslator {
             resetInteraction()
             return Decision(.cancel, consume: true)
         default:
-            if isActive, let arrow = Arrow(rawValue: keyCode),
-               !isAutorepeat || consumedArrows & arrow.bit != 0 {
-                consumedArrows |= arrow.bit
-                return Decision(arrow == .left ? .previous : .next, consume: true)
+            guard let arrow = Arrow(rawValue: keyCode) else {
+                // Unrelated keys such as Cmd+Q still go to the focused app.
+                return Decision()
             }
-            // Unrelated keys such as Cmd+Q still go to the focused app.
-            return Decision()
+            let held = consumedArrows & arrow.bit != 0
+            if isAutorepeat {
+                // Consume repeats of an arrow we consumed, even after the interaction ends.
+                guard held else { return Decision() }
+                guard isActive else { return Decision(consume: true) }
+            } else {
+                consumedArrows &= ~arrow.bit
+                guard isActive else { return Decision() }
+            }
+            consumedArrows |= arrow.bit
+            return Decision(arrow == .left ? .previous : .next, consume: true)
         }
     }
 }
