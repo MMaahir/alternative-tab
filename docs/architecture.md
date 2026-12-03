@@ -1,0 +1,66 @@
+# Alternative Tab architecture
+
+Alternative Tab is a macOS menu bar utility. Hold Cmd and press Tab to cycle through windows. Release Cmd to focus the selected window. Press Escape while the switcher is open to close it and keep the current focus.
+
+## What each target does
+
+- `SwitcherCore` owns the data and decisions. `WindowInfo` describes a window. `RecentList` tracks which windows were used most recently. `SwitcherSession` decides what happens during one interaction. `ShortcutConfig` selects the modifier key.
+- `SwitcherMac` implements the interfaces, called ports, that Core defines. The keyboard event source listens for the shortcut. The window catalog lists eligible windows. The focus observer reports which window gained focus. The activator focuses a chosen window. The permission checker reads Accessibility trust and opens System Settings.
+- `SwitcherUI` owns the floating panel and the window rows. The panel leaves keyboard focus with the current app. The selected row is highlighted.
+- `AlternativeTab` creates the adapters, Core values, and panel. It manages permissions, refreshes the recent window list, routes shortcut events, and applies session effects on the main actor. The menu shows the current status and stores the shortcut preference in UserDefaults.
+- `SwitcherFakes` implements all five ports with in-memory data for tests and UI development. `SwitcherCoreTests` tests Core without macOS integrations.
+
+The app depends on Mac, UI, and Core. Mac, UI, and Fakes each depend on Core. Tests depend on Core and Fakes. Swift Package Manager declares these dependencies for the compiler. Core uses Swift and Foundation only, so the same session logic can run with either real adapters or fakes.
+
+## Window identity and order
+
+Each open window has a `WindowID` that stays the same while the window exists. The catalog and focus observer must agree on its value. The activator uses that identifier to focus the same window. The Mac window adapters share responsibility for resolving IDs. The bundle identifier or process ID lets the UI look up the owning app's icon.
+
+A focus event moves the window ID to the front, even if the catalog has yet to supply metadata. The next catalog snapshot updates metadata and preserves the order of IDs it contains. A window appears in the switcher once it has metadata. The list drops IDs absent from the snapshot and appends windows it sees for the first time in catalog order. The session uses its own snapshot, so a background refresh cannot move the selected row during an interaction.
+
+At startup, the app starts the focus observer and seeds the recent list from the catalog's front-to-back snapshot before enabling the shortcut. It refreshes the catalog every second, when the active Space changes, and when focus moves to a window missing from the list. If a refresh is running, the app queues a single follow-up. After a successful refresh, it puts the latest focused window first if the snapshot contains it. That ID survives a snapshot that was taken before the window appeared. A failed refresh keeps the existing list and reports the error in the menu.
+
+## Session states
+
+The session starts idle. Opening it with an empty list leaves it idle. Otherwise, it enters pending. The first forward Tab selects index 1, the previous window. Shift+Tab on open selects the last window. A one-window list selects index 0. Further Tab and Shift+Tab presses move forward or back and wrap at the ends.
+
+```text
+idle ------ open with windows ------> pending
+pending --- delay elapsed ----------> showing   (show panel)
+pending --- commit -----------------> idle      (activate selection)
+showing --- commit -----------------> idle      (hide panel, activate selection)
+pending --- cancel -----------------> idle
+showing --- cancel -----------------> idle      (hide panel)
+```
+
+While pending, Tab changes the selection in memory. While showing, a selection change also updates the highlight. The app starts the roughly 150 ms timer on entry to pending. On commit or cancel, it retires that timer so an old timeout cannot show a panel in a later session.
+
+## One Cmd+Tab interaction
+
+1. The keyboard adapter translates the first Cmd+Tab press to `ShortcutEvent.open` and delivers it on the main actor. Subsequent Tab presses produce `next` or `previous` while the configured modifier is held.
+2. The app reads the recent window list from memory and passes it to `SwitcherSession.Input.open`. The session chooses the starting window and enters pending.
+3. If the delay expires first, the app sends `showDelayElapsed`. The session returns `showPanel` with the snapshot and the current selection. The app passes both to the panel.
+4. If Cmd is released before the delay, `commit` returns `activate` while the panel is still hidden. If the panel is showing, the app hides it before calling the activator. Escape sends `cancel` and leaves focus alone.
+5. The app moves the chosen window to the front of the recent list before starting activation in a task. A second shortcut can use that order while macOS is still changing focus.
+
+## Performance rules
+
+The CGEventTap callback sees every system-wide keystroke. Translate the keystroke, hand off the input, and return. Keep Accessibility calls, allocation-heavy work, and locks that could block out of the callback. Re-enable the tap on `kCGEventTapDisabledByTimeout` or `kCGEventTapDisabledByUserInput`.
+
+Keep the eligible window list current through background refreshes and focus notifications. Opening the panel reads only in-memory data. An Accessibility query to a hung app can stall for seconds. Run cross-process window queries off the main actor and apply their results on it.
+
+## MVP scope
+
+List only open, non-minimized windows on the current macOS Space. Each row shows an app icon and the window title. Live thumbnails and Screen Recording permission are outside the MVP.
+
+Cmd+Tab is the default shortcut. Option+Tab is the fallback if the system intercepts Cmd+Tab. Both modes use Shift to cycle backward.
+
+## Accessibility and signing
+
+The app runs outside the sandbox and needs Accessibility permission. The bundle uses `LSUIElement` to stay out of the Dock. If access is missing at launch, the app prompts once and checks for a grant every two seconds. The menu can also open Privacy & Security > Accessibility. Grant access to Alternative Tab itself. The app starts its integrations when the grant appears. If macOS reports that access is granted but the keyboard tap still fails to open, the menu offers a restart. Other tap startup failures offer Retry.
+
+Changing the shortcut stops capture, clears the session, and hides the panel before capture restarts with the new modifier. Losing permission or quitting also stops window tracking.
+
+Run `scripts/run.sh` to build the bundle, quit any running copy, and open the fresh bundle at `build/Alternative Tab.app`. By default, `scripts/bundle.sh` signs ad hoc. macOS can tie the Accessibility grant to the binary hash, so after a rebuild you may need to remove Alternative Tab from the Accessibility list and add it again.
+
+If you already have a local code-signing identity, set `SIGN_IDENTITY` to its name or hash when running either script. Using the same identity and bundle identifier across builds gives macOS a stable signing requirement for recognizing the app after a rebuild.

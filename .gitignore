@@ -1,0 +1,18 @@
+/.build/
+/build/
+/.swiftpm/
+/DerivedData/
+.DS_Store
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+
+/.idea/
+/.vscode/
+*.swp
+
+/spikes/cmdtab/CmdTab Spike.app/
+/spikes/cmdtab/.build.*/
+/spikes/cmdtab/cmdtab.log
+/spikes/cmdtab/.spike.lock
+/spikes/cmdtab/hotkey-restore.json

@@ -1,0 +1,396 @@
+import AppKit
+import OSLog
+import SwitcherCore
+import SwitcherMac
+import SwitcherUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private enum Status {
+        case needsAccess
+        case starting
+        case active
+        case restartRequired
+        case shortcutUnavailable
+        case focusUnavailable(String)
+    }
+
+    private static let optionShortcutKey = "useOptionTab"
+
+    private let keyboard: MacKeyboardEventSource
+    private let catalog: any WindowCatalog
+    private let focusObserver: any FocusObserver
+    private let activator: any WindowActivator
+    private let permissionChecker: MacPermissionChecker
+    private let panel: SwitcherPanel
+    private let logger = Logger(subsystem: "AlternativeTab", category: "Application")
+
+    private var status: Status = .needsAccess
+    private var statusItem: NSStatusItem?
+    private var useOptionTab = UserDefaults.standard.bool(forKey: optionShortcutKey)
+    private var accessibilityTrusted = false
+    private var permissionTimer: Timer?
+    private var refreshTimer: Timer?
+    private var spaceObserver: (any NSObjectProtocol)?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshRequested = false
+    private var catalogError: String?
+
+    private var recentList = RecentList()
+    private var latestFocus: WindowID?
+    private var session = SwitcherSession()
+    private var showDelay: Task<Void, Never>?
+    private var activation: Task<Void, Never>?
+
+    init(
+        keyboard: MacKeyboardEventSource,
+        catalog: any WindowCatalog,
+        focusObserver: any FocusObserver,
+        activator: any WindowActivator,
+        permissionChecker: MacPermissionChecker,
+        panel: SwitcherPanel
+    ) {
+        self.keyboard = keyboard
+        self.catalog = catalog
+        self.focusObserver = focusObserver
+        self.activator = activator
+        self.permissionChecker = permissionChecker
+        self.panel = panel
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: "Alternative Tab")
+        statusItem = item
+        updateMenu()
+
+        checkPermission()
+        if !accessibilityTrusted {
+            permissionChecker.promptForAccessibilityAccess()
+        }
+        permissionTimer = repeatOnMain(every: 2) { $0.checkPermission() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        permissionTimer?.invalidate()
+        stopIntegrations()
+    }
+
+    private func repeatOnMain(every interval: TimeInterval, action: @escaping @MainActor (AppDelegate) -> Void) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self { action(self) }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
+    private func checkPermission() {
+        let trusted = permissionChecker.isAccessibilityTrusted()
+        guard trusted != accessibilityTrusted else { return }
+        accessibilityTrusted = trusted
+        if trusted {
+            startWindowTracking()
+        } else {
+            stopIntegrations()
+            status = .needsAccess
+            updateMenu()
+        }
+    }
+
+    private func startWindowTracking() {
+        do {
+            try focusObserver.start { [weak self] id in
+                guard let self else { return }
+                self.recordFocus(id)
+                if !self.recentList.orderedWindows.contains(where: { $0.id == id }) {
+                    self.requestRefresh()
+                }
+            }
+        } catch {
+            if !permissionChecker.isAccessibilityTrusted() {
+                checkPermission()
+                return
+            }
+            status = .focusUnavailable(error.localizedDescription)
+            updateMenu()
+            return
+        }
+
+        status = .starting
+        updateMenu()
+        let center = NSWorkspace.shared.notificationCenter
+        spaceObserver = center.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.requestRefresh() }
+        }
+        refreshTimer = repeatOnMain(every: 1) { $0.requestRefresh() }
+        requestRefresh()
+    }
+
+    private func stopIntegrations() {
+        stopKeyboard()
+        focusObserver.stop()
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+            self.spaceObserver = nil
+        }
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        refreshRequested = false
+        refreshTask?.cancel()
+
+        activation?.cancel()
+        activation = nil
+        recentList = RecentList()
+        latestFocus = nil
+        catalogError = nil
+    }
+
+    private func requestRefresh() {
+        guard refreshTimer != nil else { return }
+        guard refreshTask == nil else {
+            refreshRequested = true
+            return
+        }
+
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.refreshTask = nil
+                if self.refreshRequested {
+                    self.refreshRequested = false
+                    self.requestRefresh()
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            do {
+                let windows = try await self.catalog.currentSpaceWindows()
+                guard !Task.isCancelled else { return }
+                if case .starting = self.status {
+                    self.recentList = RecentList()
+                }
+                self.recentList.reconcile(with: windows)
+                if let id = self.latestFocus, windows.contains(where: { $0.id == id }) {
+                    self.recentList.recordFocus(of: id)
+                }
+                let recovered = self.catalogError != nil
+                self.catalogError = nil
+                if case .starting = self.status {
+                    self.startKeyboard()
+                } else if recovered {
+                    self.updateMenu()
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if !self.permissionChecker.isAccessibilityTrusted() {
+                    self.checkPermission()
+                } else if self.catalogError != error.localizedDescription {
+                    self.catalogError = error.localizedDescription
+                    self.updateMenu()
+                }
+            }
+        }
+    }
+
+    private func recordFocus(_ id: WindowID) {
+        latestFocus = id
+        recentList.recordFocus(of: id)
+    }
+
+    private func startKeyboard() {
+        let shortcut = ShortcutConfig(modifier: useOptionTab ? .option : .command)
+        do {
+            try keyboard.start(shortcut: shortcut) { [weak self] event in
+                self?.handleShortcut(event)
+            }
+            status = .active
+        } catch {
+            if error == .tapCreationFailed {
+                if !permissionChecker.isAccessibilityTrusted() {
+                    checkPermission()
+                    return
+                }
+                status = .restartRequired
+            } else {
+                status = .shortcutUnavailable
+            }
+            logger.error("\(error.localizedDescription, privacy: .public)")
+        }
+        updateMenu()
+    }
+
+    private func stopKeyboard() {
+        keyboard.stop()
+        session = SwitcherSession()
+        showDelay?.cancel()
+        showDelay = nil
+        panel.hide()
+    }
+
+    private func handleShortcut(_ event: ShortcutEvent) {
+        switch event {
+        case .open(let backwards):
+            handleSession(.open(items: recentList.orderedWindows, backwards: backwards))
+        case .next:
+            handleSession(.next)
+        case .previous:
+            handleSession(.previous)
+        case .commit:
+            handleSession(.commit)
+        case .cancel:
+            handleSession(.cancel)
+        }
+    }
+
+    private func handleSession(_ input: SwitcherSession.Input) {
+        let previousState = session.state
+        let effects = session.handle(input)
+        if previousState == .idle, session.state == .pending {
+            showDelay = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    self?.handleSession(.showDelayElapsed)
+                } catch {
+                    // The interaction ended before the delay elapsed.
+                }
+            }
+        } else if session.state == .idle {
+            showDelay?.cancel()
+            showDelay = nil
+        }
+
+        for effect in effects {
+            switch effect {
+            case .showPanel(let items, let index):
+                panel.show(items: items, selectedIndex: index)
+            case .updateSelection(let index):
+                panel.updateSelection(index: index)
+            case .hidePanel:
+                panel.hide()
+            case .activate(let window):
+                recordFocus(window.id)
+                activation?.cancel()
+                activation = Task { [activator, logger] in
+                    do {
+                        try await activator.activate(window)
+                    } catch is CancellationError {
+                        // A newer activation superseded this request.
+                    } catch {
+                        logger.error("Window activation failed. \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension AppDelegate {
+    private func updateMenu() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let title: String
+        switch status {
+        case .needsAccess:
+            title = "Needs Accessibility access"
+        case .starting:
+            title = catalogError ?? "Reading windows…"
+        case .active:
+            title = catalogError ?? (useOptionTab ? "Active: Option+Tab" : "Active: Cmd+Tab")
+        case .restartRequired:
+            title = "Restart Alternative Tab to finish setup"
+        case .shortcutUnavailable:
+            title = "Shortcut capture unavailable"
+        case .focusUnavailable(let error):
+            title = error
+        }
+        let statusLine = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        statusLine.isEnabled = false
+        menu.addItem(statusLine)
+
+        switch status {
+        case .needsAccess:
+            addItem("Grant Accessibility access…", action: #selector(openAccessibilitySettings), to: menu)
+        case .restartRequired:
+            addItem("Restart Alternative Tab", action: #selector(restart), to: menu)
+        case .shortcutUnavailable, .focusUnavailable:
+            addItem("Retry", action: #selector(retry), to: menu)
+        case .starting, .active:
+            break
+        }
+
+        menu.addItem(.separator())
+        let shortcut = addItem(
+            "Use Option+Tab instead of Cmd+Tab", action: #selector(toggleShortcut), to: menu
+        )
+        shortcut.state = useOptionTab ? .on : .off
+        menu.addItem(.separator())
+
+        let quit = NSMenuItem(
+            title: "Quit Alternative Tab", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"
+        )
+        quit.target = NSApplication.shared
+        menu.addItem(quit)
+        statusItem?.menu = menu
+    }
+
+    @discardableResult
+    private func addItem(_ title: String, action: Selector, to menu: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return item
+    }
+
+    @objc private func openAccessibilitySettings() {
+        permissionChecker.openAccessibilitySettings()
+    }
+
+    @objc private func retry() {
+        checkPermission()
+        switch status {
+        case .focusUnavailable:
+            startWindowTracking()
+        case .shortcutUnavailable:
+            startKeyboard()
+        default:
+            break
+        }
+    }
+
+    @objc private func toggleShortcut() {
+        useOptionTab.toggle()
+        UserDefaults.standard.set(useOptionTab, forKey: Self.optionShortcutKey)
+        stopKeyboard()
+        checkPermission()
+        switch status {
+        case .active, .shortcutUnavailable, .restartRequired:
+            startKeyboard()
+        default:
+            updateMenu()
+        }
+    }
+
+    @objc private func restart() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = false
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] _, error in
+            Task { @MainActor in
+                if let error {
+                    self?.logger.error("Relaunch failed. \(error.localizedDescription, privacy: .public)")
+                    let alert = NSAlert(error: error)
+                    alert.runModal()
+                } else {
+                    NSApplication.shared.terminate(nil)
+                }
+            }
+        }
+    }
+}

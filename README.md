@@ -1,0 +1,93 @@
+# Alternative Tab
+
+Alternative Tab is a macOS menu bar app that replaces Cmd+Tab with a Windows-style window switcher. Built-in Cmd+Tab switches between apps, while Alternative Tab switches between individual open windows on the current Space in most-recently-used order.
+
+The open-source [AltTab](https://github.com/lwouis/alt-tab-macos) app under GPL-3.0 inspired Alternative Tab, which implements the switcher from scratch with no copied code.
+
+## Usage
+
+Hold Cmd and press Tab to open the panel. After 150 ms, the panel displays each window's app icon and title.
+
+- Press Tab to select the next window and Shift+Tab to select the previous one.
+- Release Cmd to focus the selected window.
+- Press Escape to close the panel without changing focus.
+- Release Cmd within 150 ms to switch to the previous window without opening the panel.
+
+To leave macOS Cmd+Tab alone, click the menu bar icon and turn on `Use Option+Tab instead of Cmd+Tab`. Shift+Tab reverses direction in both modes.
+
+## Requirements
+
+- macOS 26 or later
+- Swift 6.4 toolchain
+
+## Build and run
+
+Build and launch a release bundle:
+
+```sh
+scripts/run.sh
+```
+
+`scripts/run.sh` builds `build/Alternative Tab.app`, quits any running copy, and opens the new bundle. Pass `--debug` to build and launch a debug bundle instead. To build the bundle without launching it, run `scripts/bundle.sh` or `scripts/bundle.sh --debug`.
+
+By default, `scripts/bundle.sh` signs the app ad hoc. Because macOS can tie Accessibility grants to the binary hash, a rebuild can cause macOS to ignore an earlier grant. If that happens, open System Settings > Privacy & Security > Accessibility, remove Alternative Tab, and add it again.
+
+If you have a local code-signing identity, pass its name or hash in `SIGN_IDENTITY` when running either script:
+
+```sh
+SIGN_IDENTITY="Your Signing Identity" scripts/run.sh
+```
+
+Signing each build with the same identity helps macOS keep the Accessibility grant across rebuilds.
+
+## Permissions
+
+Alternative Tab needs Accessibility access to capture the global shortcut and to list and focus windows in other apps. If access is missing at launch, the app asks macOS to prompt for it and adds a menu item that opens System Settings > Privacy & Security > Accessibility.
+
+The app does not need Screen Recording permission because it shows app icons and window titles instead of window previews. Alternative Tab runs outside the App Sandbox and is not on the App Store.
+
+## How it works
+
+`SwitcherCore` owns the recent-window list and session state machine with Swift and Foundation only. `SwitcherMac` reads shortcuts through a `CGEventTap` and uses CoreGraphics and Accessibility to list windows, track focus changes, and activate the chosen window. `SwitcherUI` draws the floating panel without taking keyboard focus. `AlternativeTab` connects those targets in an `LSUIElement` menu bar app and refreshes windows in the background so opening the panel reads only in-memory data.
+
+Read [docs/architecture.md](docs/architecture.md) for the session state machine and window ordering rules.
+
+## Development
+
+Build all targets and run the test suites:
+
+```sh
+swift build
+swift test
+```
+
+Check that all target imports match `Package.swift`:
+
+```sh
+swift build --explicit-target-dependency-import-check error
+```
+
+Preview the panel with sample windows without capturing shortcuts. Pass an optional positive item count to override the default of 3:
+
+```sh
+scripts/preview-panel.sh
+scripts/preview-panel.sh 8
+```
+
+Inspect the macOS window adapters from the terminal with `window-probe`:
+
+```sh
+swift run window-probe list
+swift run window-probe watch
+swift run window-probe activate <window-id>
+```
+
+`list` prints eligible windows on the current Space with their IDs, app names, and titles. `watch` streams focus change events. `activate` focuses the window with the given ID.
+
+## Status
+
+Alternative Tab is an MVP. It lists open, non-minimized windows on the current Space only and shows app icons and window titles without window thumbnails.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
