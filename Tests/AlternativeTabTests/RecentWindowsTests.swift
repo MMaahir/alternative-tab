@@ -60,14 +60,16 @@ private struct ActivationFailure: Error {}
     #expect(recent.orderedWindows == [second, first, third])
 }
 
-@Test func refreshReappliesObservedFocusAfterOptimisticActivation() {
+@Test func refreshKeepsTargetFirstDuringAndAfterSuccessfulActivation() {
     var recent = RecentWindows()
     let first = window("first")
     let second = window("second")
     _ = recent.applySnapshot([first, second], for: recent.space)
     recent.recordFocus(first.id)
     let activation = recent.beginActivation(of: second.id)
+    _ = recent.applySnapshot([first, second], for: recent.space)
+    #expect(recent.orderedWindows == [second, first])
     recent.finishActivation(activation)
-    _ = recent.applySnapshot([second, first], for: recent.space)
-    #expect(recent.orderedWindows == [first, second])
+    _ = recent.applySnapshot([first, second], for: recent.space)
+    #expect(recent.orderedWindows == [second, first])
 }

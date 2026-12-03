@@ -4,6 +4,7 @@ import SwitcherCore
 struct RecentWindows {
     private struct Promotion {
         let id: UUID
+        let target: WindowID
         var priorOrder: RecentList
     }
 
@@ -28,7 +29,9 @@ struct RecentWindows {
         list.reconcile(with: windows)
         promotion?.priorOrder.reconcile(with: windows)
         if let observedFocus, windows.contains(where: { $0.id == observedFocus }) {
-            list.recordFocus(of: observedFocus)
+            if promotion == nil {
+                list.recordFocus(of: observedFocus)
+            }
             promotion?.priorOrder.recordFocus(of: observedFocus)
         }
         return true
@@ -42,14 +45,16 @@ struct RecentWindows {
 
     mutating func beginActivation(of id: WindowID) -> UUID {
         let activationID = UUID()
-        promotion = Promotion(id: activationID, priorOrder: list)
+        promotion = Promotion(id: activationID, target: id, priorOrder: list)
         list.recordFocus(of: id)
         return activationID
     }
 
     mutating func finishActivation(_ id: UUID, error: (any Error)? = nil) {
         guard let promotion, promotion.id == id else { return }
-        if let error, !(error is CancellationError) {
+        if error == nil {
+            observedFocus = promotion.target
+        } else if let error, !(error is CancellationError) {
             list = promotion.priorOrder
         }
         self.promotion = nil
