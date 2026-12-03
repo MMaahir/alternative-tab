@@ -16,11 +16,19 @@ struct ShortcutTranslator {
     private static let escape: Int64 = 53
     private static let chordModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
 
+    private enum Arrow: Int64 {
+        case left = 123
+        case right = 124
+
+        var bit: UInt8 { self == .left ? 1 : 2 }
+    }
+
     private let modifier: CGEventFlags
     private let modifierKeyCodes: (Int64, Int64)
     private(set) var isActive = false
     private var consumedTabDown = false
     private var consumedEscapeDown = false
+    private var consumedArrows: UInt8 = 0
 
     init(shortcut: ShortcutConfig) {
         modifier = shortcut.modifier == .command ? .maskCommand : .maskAlternate
@@ -35,6 +43,7 @@ struct ShortcutTranslator {
 
     mutating func resetInteraction() {
         isActive = false
+        consumedArrows = 0
     }
 
     mutating func handle(
@@ -62,6 +71,10 @@ struct ShortcutTranslator {
             }
             if keyCode == Self.escape, consumedEscapeDown {
                 consumedEscapeDown = false
+                return Decision(cancellation, consume: true)
+            }
+            if let arrow = Arrow(rawValue: keyCode), consumedArrows & arrow.bit != 0 {
+                consumedArrows &= ~arrow.bit
                 return Decision(cancellation, consume: true)
             }
             return Decision(cancellation)
@@ -104,9 +117,14 @@ struct ShortcutTranslator {
             consumedEscapeDown = false
             guard isActive else { return Decision() }
             consumedEscapeDown = true
-            isActive = false
+            resetInteraction()
             return Decision(.cancel, consume: true)
         default:
+            if isActive, let arrow = Arrow(rawValue: keyCode),
+               !isAutorepeat || consumedArrows & arrow.bit != 0 {
+                consumedArrows |= arrow.bit
+                return Decision(arrow == .left ? .previous : .next, consume: true)
+            }
             // Unrelated keys such as Cmd+Q still go to the focused app.
             return Decision()
         }

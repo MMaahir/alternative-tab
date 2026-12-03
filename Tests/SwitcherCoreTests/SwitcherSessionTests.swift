@@ -100,6 +100,34 @@ func pendingNavigationWaitsForDelay(input: SwitcherSession.Input) {
     #expect(session.state == .idle)
 }
 
+@Test func hoverSelectsAVisibleTileForModifierCommit() {
+    let items = [SampleWindow.make(id: "first"), SampleWindow.make(id: "second")]
+    var session = SwitcherSession()
+    #expect(session.handle(.select(index: 0)).isEmpty)
+    _ = session.handle(.open(items: items))
+    #expect(session.handle(.select(index: 0)).isEmpty)
+    #expect(session.handle(.showDelayElapsed) == [.showPanel(items: items, selectedIndex: 1)])
+
+    #expect(session.handle(.select(index: -1)).isEmpty)
+    #expect(session.handle(.select(index: 0)) == [.updateSelection(index: 0)])
+    #expect(session.handle(.select(index: 0)).isEmpty)
+    #expect(session.handle(.commit) == [.hidePanel, .activate(window: items[0])])
+}
+
+@Test func clickCommitsTheClickedTileOnlyOnce() {
+    let items = [SampleWindow.make(id: "first"), SampleWindow.make(id: "second")]
+    var session = SwitcherSession()
+    _ = session.handle(.open(items: items))
+    #expect(session.handle(.click(index: 0)).isEmpty)
+    _ = session.handle(.showDelayElapsed)
+
+    #expect(session.handle(.click(index: 2)).isEmpty)
+    #expect(session.handle(.click(index: 0)) == [.hidePanel, .activate(window: items[0])])
+    #expect(session.state == .idle)
+    #expect(session.handle(.click(index: 0)).isEmpty)
+    #expect(session.handle(.commit).isEmpty)
+}
+
 @Test func pendingCancelReturnsToIdleWithoutEffects() {
     var session = SwitcherSession()
     _ = session.handle(.open(items: [SampleWindow.make(id: "only")]))

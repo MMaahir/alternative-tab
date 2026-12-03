@@ -172,3 +172,25 @@ func tapInterruptionCancelsAndClearsKeyTracking(reason: CGEventType) {
     #expect(translator.handle(.flagsChanged, keyCode: 55) == .init())
     #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
 }
+
+@Test(arguments: [(Int64(123), ShortcutEvent.previous), (Int64(124), ShortcutEvent.next)])
+func horizontalArrowsCycleOnlyDuringAnInteraction(key: Int64, event: ShortcutEvent) {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: key, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    #expect(translator.handle(.keyDown, keyCode: key, flags: .maskCommand, isAutorepeat: true) == .init())
+    #expect(translator.handle(.keyUp, keyCode: key, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 125, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 126, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyDown, keyCode: key, flags: .maskCommand) == .init(event, consume: true))
+    #expect(translator.handle(.keyDown, keyCode: key, flags: .maskCommand, isAutorepeat: true) == .init(event, consume: true))
+    #expect(translator.handle(.keyUp, keyCode: key, flags: .maskCommand) == .init(consume: true))
+    #expect(translator.handle(.keyDown, keyCode: key, flags: .maskCommand) == .init(event, consume: true))
+
+    translator.resetInteraction()
+
+    #expect(translator.handle(.keyUp, keyCode: key, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyDown, keyCode: key, flags: .maskCommand) == .init())
+    #expect(translator.handle(.flagsChanged, keyCode: 55) == .init())
+}
