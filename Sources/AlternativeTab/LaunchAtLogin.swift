@@ -17,13 +17,16 @@ enum LaunchAtLogin {
         }
     }
 
-    /// Registers the app if it is off. Unregisters it if it is on or waiting for approval.
+    /// Registers the app if it is off and unregisters it if it is on.
+    /// If the app waits for approval, it asks the user to approve it in Login Items.
     static func toggle() {
         let service = SMAppService.mainApp
         do {
             switch service.status {
-            case .enabled, .requiresApproval:
+            case .enabled:
                 try service.unregister()
+            case .requiresApproval:
+                showApprovalAlert()
             default:
                 try service.register()
                 if service.status == .requiresApproval {
@@ -31,6 +34,11 @@ enum LaunchAtLogin {
                 }
             }
         } catch {
+            // register() can throw kSMErrorLaunchDeniedByUser when the user turned the app off in Login Items.
+            if service.status == .requiresApproval {
+                showApprovalAlert()
+                return
+            }
             let alert = NSAlert()
             alert.messageText = "Could not change Launch at login"
             alert.informativeText = error.localizedDescription
