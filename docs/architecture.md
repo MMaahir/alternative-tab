@@ -7,7 +7,8 @@ Alternative Tab is a macOS menu bar utility. Hold Cmd and press Tab to cycle thr
 - `SwitcherCore` owns the data and decisions. `WindowInfo` describes a window. `RecentList` tracks which windows were used most recently. `SwitcherSession` decides what happens during one interaction. `ShortcutConfig` selects the modifier key.
 - `SwitcherMac` implements the interfaces, called ports, that Core defines. The keyboard event source listens for the shortcut. The window catalog lists eligible windows. The focus observer reports which window gained focus. The activator focuses a chosen window. The permission checker reads Accessibility trust and Screen Recording access and opens System Settings. The preview capture adapter streams small frames of on-screen windows with ScreenCaptureKit.
 - `SwitcherUI` owns the floating panel and the window tiles. The panel leaves keyboard focus with the current app. The selected tile is highlighted. With previews on, each tile has a preview area above its icon and title.
-- `AlternativeTab` creates the adapters, Core values, and panel. It manages permissions, refreshes the recent window list, routes shortcut events, and applies session effects on the main actor. The menu shows the current status and stores the shortcut preference in UserDefaults.
+- `AlternativeTab` creates the adapters, Core values, and panel. `AppDelegate` manages permissions, the menu, and the catalog refresh loop, and forwards shortcut events to `SwitcherInteraction`. The menu shows the current status and stores the shortcut preference in UserDefaults.
+- `SwitcherInteraction` in the app target runs one Cmd+Tab interaction on the main actor. It owns the `SwitcherSession`, the 150 ms show delay, the recent window list, activation with rollback, Space-change handling, and preview start and stop. It reaches the panel, keyboard control, and show-delay scheduler through small protocols in the app target, and the activator through the Core port. Tests drive it with fakes.
 - `SwitcherFakes` implements all five ports with in-memory data for tests and UI development. `SwitcherCoreTests` tests Core without macOS integrations.
 
 The app depends on Mac, UI, and Core. Mac, UI, and Fakes each depend on Core. Tests depend on Core and Fakes. Swift Package Manager declares these dependencies for the compiler. Core uses Swift and Foundation only, so the same session logic can run with either real adapters or fakes.
@@ -22,7 +23,7 @@ The catalog matches CoreGraphics window IDs against standard Accessibility windo
 
 At startup, the app starts the focus observer and seeds the recent list from the catalog's front-to-back snapshot before enabling the shortcut. It refreshes the catalog every second, when the active Space changes, and when focus moves to a window missing from the list. If a refresh is running, the app queues a single follow-up. After a successful refresh, it puts the last window reported by the focus observer first if the snapshot contains it. The app retains that ID even when the window is missing from a snapshot. A failed refresh keeps the existing list and reports the error in the menu.
 
-On a Space change, the app clears the session, hides the panel, and resets the keyboard interaction on the tap thread. It discards queued shortcut events and refresh results from before the change. The last list stays available while the app refreshes badges for the new Space.
+On a Space change, `SwitcherInteraction` clears the session, hides the panel, and resets the keyboard interaction on the tap thread. It discards queued shortcut events and refresh results from before the change. The last list stays available while the app refreshes badges for the new Space.
 
 ## Session states
 
@@ -37,7 +38,7 @@ pending --- cancel -----------------> idle
 showing --- cancel -----------------> idle      (hide panel)
 ```
 
-While pending, Tab changes the selection in memory. While showing, a selection change also updates the highlight. The app starts the roughly 150 ms timer on entry to pending. On commit or cancel, it retires that timer so an old timeout cannot show a panel in a later session.
+While pending, Tab changes the selection in memory. While showing, a selection change also updates the highlight. `SwitcherInteraction` starts the roughly 150 ms timer on entry to pending. On commit or cancel, it retires that timer so an old timeout cannot show a panel in a later session.
 
 During a shortcut interaction, Left and Right send the same inputs as Shift+Tab and Tab. The panel tracks mouse movement while the current app retains keyboard focus. Hover selects a tile by index in the session snapshot. A click commits that index, and the app resets the keyboard interaction so releasing the modifier has no effect.
 

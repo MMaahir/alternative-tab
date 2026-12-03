@@ -22,10 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let keyboard: MacKeyboardEventSource
     private let catalog: any WindowCatalog
     private let focusObserver: any FocusObserver
-    private let activator: any WindowActivator
     private let permissionChecker: MacPermissionChecker
-    private let panel: SwitcherPanel
     private let previews: WindowPreviews
+    private let interaction: SwitcherInteraction
     private let logger = Logger(subsystem: "AlternativeTab", category: "Application")
 
     private var status: Status = .needsAccess
@@ -40,11 +39,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var refreshRequested = false
     private var catalogError: String?
 
-    private var recent = RecentWindows()
-    private var session = SwitcherSession()
-    private var showDelay: Task<Void, Never>?
-    private var activation: Task<Void, Never>?
-
     init(
         keyboard: MacKeyboardEventSource,
         catalog: any WindowCatalog,
@@ -57,15 +51,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.keyboard = keyboard
         self.catalog = catalog
         self.focusObserver = focusObserver
-        self.activator = activator
         self.permissionChecker = permissionChecker
-        self.panel = panel
         self.previews = previews
+        interaction = SwitcherInteraction(
+            panel: panel, keyboard: keyboard, activator: activator, previews: previews
+        )
         super.init()
         previews.onAccessChange = { [weak self] _ in self?.updateMenu() }
-        keyboard.setCanOpen(false)
-        panel.onHover = { [weak self] index in self?.handleSession(.select(index: index)) }
-        panel.onClick = { [weak self] index in self?.handleSession(.click(index: index)) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -113,8 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             try focusObserver.start { [weak self] id in
                 guard let self else { return }
-                self.recent.recordFocus(id)
-                if !self.recent.orderedWindows.contains(where: { $0.id == id }) {
+                self.interaction.recordFocus(id)
+                if !self.interaction.recentWindows.contains(where: { $0.id == id }) {
                     self.requestRefresh()
                 }
             }
@@ -153,16 +145,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshRequested = false
         refreshTask?.cancel()
 
-        activation?.cancel()
-        activation = nil
-        recent = RecentWindows()
+        interaction.stop()
         catalogError = nil
     }
 
     private func spaceDidChange() {
-        keyboard.resetInteraction()
-        resetSession()
-        recent.changeSpace()
+        interaction.spaceDidChange()
         requestRefresh()
     }
 
@@ -173,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        let space = recent.space
+        let space = interaction.space
         refreshTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -184,11 +172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
 
-            guard !Task.isCancelled, space == self.recent.space else { return }
+            guard !Task.isCancelled, space == self.interaction.space else { return }
             do {
                 let windows = try await self.catalog.windows()
-                guard !Task.isCancelled, self.recent.applySnapshot(windows, for: space) else { return }
-                self.keyboard.setCanOpen(self.recent.canOpen)
+                guard !Task.isCancelled, self.interaction.applySnapshot(windows, for: space) else { return }
                 let recovered = self.catalogError != nil
                 self.catalogError = nil
                 if case .starting = self.status {
@@ -197,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.updateMenu()
                 }
             } catch {
-                guard !Task.isCancelled, space == self.recent.space else { return }
+                guard !Task.isCancelled, space == self.interaction.space else { return }
                 if !self.permissionChecker.isAccessibilityTrusted() {
                     self.checkPermission()
                 } else if self.catalogError != error.localizedDescription {
@@ -214,7 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try keyboard.start(shortcut: shortcut, onFailure: { [weak self] in
                 self?.keyboardDidStop()
             }) { [weak self] event in
-                self?.handleShortcut(event)
+                self?.interaction.handle(event)
             }
             status = .active
             requestScreenCaptureOnce()
@@ -235,11 +222,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func stopKeyboard() {
         keyboard.stop()
-        resetSession()
+        interaction.reset()
     }
 
     private func keyboardDidStop() {
-        resetSession()
+        interaction.reset()
         guard permissionChecker.isAccessibilityTrusted() else {
             checkPermission()
             return
@@ -248,92 +235,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateMenu()
     }
 
-    private func resetSession() {
-        session = SwitcherSession()
-        showDelay?.cancel()
-        showDelay = nil
-        previews.stop()
-        panel.hide()
-    }
-
     /// Asks for Screen Recording the first time the shortcut works. The menu offers it afterward.
     private func requestScreenCaptureOnce() {
         let defaults = UserDefaults.standard
         guard !previews.isAllowed, !defaults.bool(forKey: Self.requestedScreenCaptureKey) else { return }
         defaults.set(true, forKey: Self.requestedScreenCaptureKey)
         permissionChecker.requestScreenCaptureAccess()
-    }
-
-    private func handleShortcut(_ event: ShortcutEvent) {
-        switch event {
-        case .open(let backwards):
-            let windows = recent.orderedWindows
-            guard !windows.isEmpty else {
-                // The list may have changed since the tap allowed this event.
-                keyboard.resetInteraction()
-                return
-            }
-            handleSession(.open(items: windows, backwards: backwards))
-        case .next:
-            handleSession(.next)
-        case .previous:
-            handleSession(.previous)
-        case .commit:
-            handleSession(.commit)
-        case .cancel:
-            handleSession(.cancel)
-        }
-    }
-
-    private func handleSession(_ input: SwitcherSession.Input) {
-        let previousState = session.state
-        let effects = session.handle(input)
-        if previousState == .idle, session.state == .pending {
-            showDelay = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .milliseconds(150))
-                    guard !Task.isCancelled else { return }
-                    self?.handleSession(.showDelayElapsed)
-                } catch {
-                    // The interaction ended before the delay elapsed.
-                }
-            }
-        } else if session.state == .idle {
-            showDelay?.cancel()
-            showDelay = nil
-            if previousState == .showing, case .click = input {
-                keyboard.resetInteraction()
-            }
-        }
-
-        for effect in effects {
-            switch effect {
-            case .showPanel(let items, let index):
-                panel.show(items: items, selectedIndex: index, previews: previews.cachedFrames(for: items))
-                // Capture starts after the panel is on screen and never delays it.
-                previews.start(for: items) { [weak panel] id, frame in
-                    panel?.updatePreview(frame, for: id)
-                }
-            case .updateSelection(let index):
-                panel.updateSelection(index: index)
-            case .hidePanel:
-                previews.stop()
-                panel.hide()
-            case .activate(let window):
-                let id = recent.beginActivation(of: window.id)
-                activation?.cancel()
-                activation = Task { [weak self, activator, logger] in
-                    do {
-                        try await activator.activate(window)
-                        self?.recent.finishActivation(id)
-                    } catch {
-                        self?.recent.finishActivation(id, error: error)
-                        guard !(error is CancellationError) else { return }
-                        logger.error("Window activation failed. \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-            }
-        }
     }
 }
 

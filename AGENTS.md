@@ -14,7 +14,8 @@ Edit only the paths for your workstream unless explicitly told otherwise.
 | Keyboard adapter | `Sources/SwitcherMac/Keyboard/` |
 | Window adapters | `Sources/SwitcherMac/Windows/` |
 | Panel and rows | `Sources/SwitcherUI/` |
-| App wiring and permissions | `Sources/AlternativeTab/`, `Sources/SwitcherMac/Permissions/` |
+| Switcher interaction (session, show delay, activation, previews) | `Sources/AlternativeTab/SwitcherInteraction.swift`, `Sources/AlternativeTab/RecentWindows.swift`, `Sources/AlternativeTab/WindowPreviews.swift`, `Tests/AlternativeTabTests/` |
+| App wiring, menu and permissions | `Sources/AlternativeTab/` (other files), `Sources/SwitcherMac/Permissions/` |
 
 Change the public contracts in `SwitcherCore` only on explicit instruction. Add or update tests for changes to Core behavior.
 
