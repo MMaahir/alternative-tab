@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var useOptionTab = UserDefaults.standard.bool(forKey: optionShortcutKey)
     private var accessibilityTrusted = false
     private var permissionTimer: Timer?
+    private var screenCaptureCheck: Task<Void, Never>?
     private var refreshTimer: Timer?
     private var spaceObserver: (any NSObjectProtocol)?
     private var refreshTask: Task<Void, Never>?
@@ -70,11 +71,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !accessibilityTrusted {
             permissionChecker.promptForAccessibilityAccess()
         }
-        permissionTimer = repeatOnMain(every: 2) { $0.checkPermission() }
+        permissionTimer = repeatOnMain(every: 2) {
+            $0.checkPermission()
+            $0.checkScreenCaptureAccess()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        screenCaptureCheck?.cancel()
         stopIntegrations()
     }
 
@@ -98,6 +103,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stopIntegrations()
             status = .needsAccess
             updateMenu()
+        }
+    }
+
+    /// Checks Screen Recording off the main thread while previews are on, so losing access
+    /// drops cached frames before the next panel opens. The panel opening path never runs it.
+    private func checkScreenCaptureAccess() {
+        guard previews.isAllowed, screenCaptureCheck == nil else { return }
+        let checker = permissionChecker
+        screenCaptureCheck = Task { [weak self] in
+            let allowed = await Task.detached { checker.isScreenCaptureAllowed() }.value
+            guard let self else { return }
+            self.screenCaptureCheck = nil
+            self.previews.updateAccess(allowed)
         }
     }
 

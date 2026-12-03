@@ -21,8 +21,8 @@ public final class MacPermissionChecker: PermissionChecker {
         NSWorkspace.shared.open(url)
     }
 
-    /// Reads Screen Recording access. The check can take several milliseconds.
-    public func isScreenCaptureAllowed() -> Bool {
+    /// Reads Screen Recording access. The check can take several milliseconds, so call it off the main thread.
+    nonisolated public func isScreenCaptureAllowed() -> Bool {
         CGPreflightScreenCaptureAccess()
     }
 

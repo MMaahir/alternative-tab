@@ -110,6 +110,7 @@ final class SwitcherInteraction {
     func applySnapshot(_ windows: [WindowInfo], for space: UUID) -> Bool {
         guard recent.applySnapshot(windows, for: space) else { return false }
         keyboard.setCanOpen(recent.canOpen)
+        previews.retain(recent.orderedWindows)
         return true
     }
 
@@ -151,11 +152,12 @@ final class SwitcherInteraction {
         panel.hide()
     }
 
-    /// Cancels a running activation and forgets the recent list.
+    /// Cancels a running activation, forgets the recent list, and drops cached previews.
     func stop() {
         activation?.cancel()
         activation = nil
         recent = RecentWindows()
+        previews.clear()
     }
 
     private func handleSession(_ input: SwitcherSession.Input) {
