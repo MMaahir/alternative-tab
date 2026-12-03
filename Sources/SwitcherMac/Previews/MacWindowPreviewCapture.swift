@@ -114,6 +114,11 @@ private final class CaptureSession {
         }
         captures.append(Capture(stream: stream, output: output))
         Task { [weak self] in
+            // The session may have ended before this task ran. Skip starting the stream.
+            if self?.cancelled ?? true {
+                output.close()
+                return
+            }
             do {
                 try await stream.startCapture()
             } catch {
@@ -177,7 +182,7 @@ private final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, Sen
 
     /// Copies the pixels so the stream can reuse its buffer right away.
     private static func copyImage(_ pixels: CVPixelBuffer) -> CGImage? {
-        CVPixelBufferLockBaseAddress(pixels, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixels),
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
