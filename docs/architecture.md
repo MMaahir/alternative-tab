@@ -18,7 +18,9 @@ Each open window has a `WindowID` that stays the same while the window exists. T
 
 A focus event moves the window ID to the front, even if the catalog has yet to supply metadata. The next catalog snapshot updates metadata and preserves the order of IDs it contains. A window appears in the switcher once it has metadata. The list drops IDs absent from the snapshot and appends windows it sees for the first time in catalog order. The session uses its own snapshot, so a background refresh cannot move the selected row during an interaction.
 
-At startup, the app starts the focus observer and seeds the recent list from the catalog's front-to-back snapshot before enabling the shortcut. It refreshes the catalog every second, when the active Space changes, and when focus moves to a window missing from the list. If a refresh is running, the app queues a single follow-up. After a successful refresh, it puts the latest focused window first if the snapshot contains it. That ID survives a snapshot that was taken before the window appeared. A failed refresh keeps the existing list and reports the error in the menu.
+At startup, the app starts the focus observer and seeds the recent list from the catalog's front-to-back snapshot before enabling the shortcut. It refreshes the catalog every second, when the active Space changes, and when focus moves to a window missing from the list. If a refresh is running, the app queues a single follow-up. After a successful refresh, it puts the last window reported by the focus observer first if the snapshot contains it. The app retains that ID even when the window is missing from a snapshot. A failed refresh keeps the existing list and reports the error in the menu.
+
+On a Space change, the app clears the session, hides the panel, and resets the keyboard interaction on the tap thread. It discards queued shortcut events and refresh results from before the change. The shortcut can open again once the app applies a snapshot for the new Space that contains at least one window.
 
 ## Session states
 
@@ -37,11 +39,11 @@ While pending, Tab changes the selection in memory. While showing, a selection c
 
 ## One Cmd+Tab interaction
 
-1. The keyboard adapter translates the first Cmd+Tab press to `ShortcutEvent.open` and delivers it on the main actor. Subsequent Tab presses produce `next` or `previous` while the configured modifier is held.
+1. The keyboard adapter reads a lock-free flag before it consumes the first Cmd+Tab press. The app enables the flag when there is a current snapshot with at least one eligible window. When the flag is off, the chord passes through. When it is on, the adapter delivers `ShortcutEvent.open` on the main actor. Subsequent Tab presses produce `next` or `previous` while the configured modifier is held.
 2. The app reads the recent window list from memory and passes it to `SwitcherSession.Input.open`. The session chooses the starting window and enters pending.
 3. If the delay expires first, the app sends `showDelayElapsed`. The session returns `showPanel` with the snapshot and the current selection. The app passes both to the panel.
-4. If Cmd is released before the delay, `commit` returns `activate` while the panel is still hidden. If the panel is showing, the app hides it before calling the activator. Escape sends `cancel` and leaves focus alone.
-5. The app moves the chosen window to the front of the recent list before starting activation in a task. A second shortcut can use that order while macOS is still changing focus.
+4. If Cmd is released before the delay, `commit` returns `activate` while the panel is still hidden. If the panel is showing, the app hides it before calling the activator. Escape sends `cancel` and leaves focus alone. If another keystroke or modifier change shows Cmd is already up, the adapter cancels the interaction. While the interaction is active, a watchdog checks the session's modifier flags every 250 ms so the adapter can cancel even if no more keystrokes arrive.
+5. The app moves the chosen window to the front of the recent list before starting activation in a task. A second shortcut can use that order while macOS is still changing focus. If activation fails, the app restores the prior order with any refreshed window metadata. Cancellation, a newer activation, a newer focus notification, or a Space change prevents that rollback.
 
 ## Performance rules
 
@@ -59,8 +61,8 @@ Cmd+Tab is the default shortcut. Option+Tab is the fallback if the system interc
 
 The app runs outside the sandbox and needs Accessibility permission. The bundle uses `LSUIElement` to stay out of the Dock. If access is missing at launch, the app prompts once and checks for a grant every two seconds. The menu can also open Privacy & Security > Accessibility. Grant access to Alternative Tab itself. The app starts its integrations when the grant appears. If macOS reports that access is granted but the keyboard tap still fails to open, the menu offers a restart. Other tap startup failures offer Retry.
 
-Changing the shortcut stops capture, clears the session, and hides the panel before capture restarts with the new modifier. Losing permission or quitting also stops window tracking.
+Changing the shortcut stops capture, clears the session, and hides the panel before capture restarts with the new modifier. If capture stops unexpectedly, the keyboard adapter notifies the app on the main actor. The app clears the session and show timer, hides the panel, and offers Retry under "Shortcut capture stopped." If Accessibility trust was revoked, the app returns to the permissions flow. Losing permission or quitting also stops window tracking.
 
-Run `scripts/run.sh` to build the bundle, quit any running copy, and open the fresh bundle at `build/Alternative Tab.app`. By default, `scripts/bundle.sh` signs ad hoc. macOS can tie the Accessibility grant to the binary hash, so after a rebuild you may need to remove Alternative Tab from the Accessibility list and add it again.
+Run `scripts/run.sh` to build the bundle, quit copies running from this checkout's bundle path, and open the fresh bundle at `build/Alternative Tab.app`. The bundle script stages, signs, and verifies the new bundle before replacing the existing one. It signs ad hoc by default. macOS can tie the Accessibility grant to the binary hash, so after a rebuild you may need to remove Alternative Tab from the Accessibility list and add it again.
 
 If you already have a local code-signing identity, set `SIGN_IDENTITY` to its name or hash when running either script. Using the same identity and bundle identifier across builds gives macOS a stable signing requirement for recognizing the app after a rebuild.

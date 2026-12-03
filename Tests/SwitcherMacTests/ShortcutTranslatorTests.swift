@@ -109,3 +109,66 @@ func tapInterruptionCancelsAndClearsKeyTracking(reason: CGEventType) {
     #expect(translator.handle(reason) == .init())
     #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
 }
+
+@Test func ordinaryTabCancelsAfterMissedCommandReleaseAndPassesThrough() {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    #expect(translator.handle(.keyDown, keyCode: 48) == .init(.cancel))
+    #expect(translator.handle(.keyUp, keyCode: 48) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+}
+
+@Test func unrelatedFlagsChangeWithoutModifierCancelsInsteadOfCommitting() {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    #expect(translator.handle(.flagsChanged, keyCode: 56, flags: .maskShift) == .init(.cancel))
+}
+
+@Test func freshInteractionForgetsStaleEscapeRelease() {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    #expect(translator.handle(.keyDown, keyCode: 53, flags: .maskCommand) == .init(.cancel, consume: true))
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    #expect(translator.handle(.keyUp, keyCode: 53, flags: .maskCommand) == .init())
+}
+
+@Test func closedGatePassesTheWholeChordAndEscapeThrough() {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand, canOpen: false) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand, isAutorepeat: true) == .init())
+    #expect(translator.handle(.keyUp, keyCode: 48, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 53, flags: .maskCommand) == .init())
+    #expect(translator.handle(.keyUp, keyCode: 53, flags: .maskCommand) == .init())
+    #expect(translator.handle(.flagsChanged, keyCode: 55) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+}
+
+@Test func pollingModifierStateCancelsOnceAndDoesNotConsumeTheNextTab() {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    let held = translator.cancelIfModifierIsUp(.maskCommand)
+    #expect(held == nil)
+    let released = translator.cancelIfModifierIsUp([])
+    #expect(released == .cancel)
+    let stillUp = translator.cancelIfModifierIsUp([])
+    #expect(stillUp == nil)
+    #expect(translator.handle(.flagsChanged, keyCode: 55) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 48) == .init())
+    #expect(translator.handle(.keyUp, keyCode: 48) == .init())
+}
+
+@Test func resetDiscardsAnInteractionWithoutCommittingIt() {
+    var translator = ShortcutTranslator(shortcut: .default)
+
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+    translator.resetInteraction()
+
+    #expect(translator.handle(.keyUp, keyCode: 48, flags: .maskCommand) == .init(consume: true))
+    #expect(translator.handle(.flagsChanged, keyCode: 55) == .init())
+    #expect(translator.handle(.keyDown, keyCode: 48, flags: .maskCommand) == .init(.open(), consume: true))
+}

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case active
         case restartRequired
         case shortcutUnavailable
+        case shortcutStopped
         case focusUnavailable(String)
     }
 
@@ -36,8 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var refreshRequested = false
     private var catalogError: String?
 
-    private var recentList = RecentList()
-    private var latestFocus: WindowID?
+    private var recent = RecentWindows()
     private var session = SwitcherSession()
     private var showDelay: Task<Void, Never>?
     private var activation: Task<Void, Never>?
@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.permissionChecker = permissionChecker
         self.panel = panel
         super.init()
+        keyboard.setCanOpen(false)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -104,8 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             try focusObserver.start { [weak self] id in
                 guard let self else { return }
-                self.recordFocus(id)
-                if !self.recentList.orderedWindows.contains(where: { $0.id == id }) {
+                self.recent.recordFocus(id)
+                if !self.recent.orderedWindows.contains(where: { $0.id == id }) {
                     self.requestRefresh()
                 }
             }
@@ -125,13 +126,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         spaceObserver = center.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.requestRefresh() }
+            MainActor.assumeIsolated { self?.spaceDidChange() }
         }
         refreshTimer = repeatOnMain(every: 1) { $0.requestRefresh() }
         requestRefresh()
     }
 
     private func stopIntegrations() {
+        keyboard.setCanOpen(false)
         stopKeyboard()
         focusObserver.stop()
         if let spaceObserver {
@@ -145,9 +147,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         activation?.cancel()
         activation = nil
-        recentList = RecentList()
-        latestFocus = nil
+        recent = RecentWindows()
         catalogError = nil
+    }
+
+    private func spaceDidChange() {
+        keyboard.setCanOpen(false)
+        keyboard.resetInteraction()
+        resetSession()
+        activation?.cancel()
+        activation = nil
+        recent.changeSpace()
+        requestRefresh()
     }
 
     private func requestRefresh() {
@@ -157,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let space = recent.space
         refreshTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -167,17 +179,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, space == self.recent.space else { return }
             do {
                 let windows = try await self.catalog.currentSpaceWindows()
-                guard !Task.isCancelled else { return }
-                if case .starting = self.status {
-                    self.recentList = RecentList()
-                }
-                self.recentList.reconcile(with: windows)
-                if let id = self.latestFocus, windows.contains(where: { $0.id == id }) {
-                    self.recentList.recordFocus(of: id)
-                }
+                guard !Task.isCancelled, self.recent.applySnapshot(windows, for: space) else { return }
+                self.keyboard.setCanOpen(self.recent.canOpen)
                 let recovered = self.catalogError != nil
                 self.catalogError = nil
                 if case .starting = self.status {
@@ -186,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.updateMenu()
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, space == self.recent.space else { return }
                 if !self.permissionChecker.isAccessibilityTrusted() {
                     self.checkPermission()
                 } else if self.catalogError != error.localizedDescription {
@@ -197,15 +203,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func recordFocus(_ id: WindowID) {
-        latestFocus = id
-        recentList.recordFocus(of: id)
-    }
-
     private func startKeyboard() {
         let shortcut = ShortcutConfig(modifier: useOptionTab ? .option : .command)
         do {
-            try keyboard.start(shortcut: shortcut) { [weak self] event in
+            try keyboard.start(shortcut: shortcut, onFailure: { [weak self] in
+                self?.keyboardDidStop()
+            }) { [weak self] event in
                 self?.handleShortcut(event)
             }
             status = .active
@@ -226,6 +229,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func stopKeyboard() {
         keyboard.stop()
+        resetSession()
+    }
+
+    private func keyboardDidStop() {
+        resetSession()
+        guard permissionChecker.isAccessibilityTrusted() else {
+            checkPermission()
+            return
+        }
+        status = .shortcutStopped
+        updateMenu()
+    }
+
+    private func resetSession() {
         session = SwitcherSession()
         showDelay?.cancel()
         showDelay = nil
@@ -235,7 +252,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleShortcut(_ event: ShortcutEvent) {
         switch event {
         case .open(let backwards):
-            handleSession(.open(items: recentList.orderedWindows, backwards: backwards))
+            let windows = recent.orderedWindows
+            guard !windows.isEmpty else {
+                // The list may have changed since the tap allowed this event.
+                keyboard.resetInteraction()
+                return
+            }
+            handleSession(.open(items: windows, backwards: backwards))
         case .next:
             handleSession(.next)
         case .previous:
@@ -274,14 +297,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .hidePanel:
                 panel.hide()
             case .activate(let window):
-                recordFocus(window.id)
+                let id = recent.beginActivation(of: window.id)
                 activation?.cancel()
-                activation = Task { [activator, logger] in
+                activation = Task { [weak self, activator, logger] in
                     do {
                         try await activator.activate(window)
-                    } catch is CancellationError {
-                        // A newer activation superseded this request.
+                        self?.recent.finishActivation(id)
                     } catch {
+                        self?.recent.finishActivation(id, error: error)
+                        guard !(error is CancellationError) else { return }
                         logger.error("Window activation failed. \(error.localizedDescription, privacy: .public)")
                     }
                 }
@@ -307,6 +331,8 @@ extension AppDelegate {
             title = "Restart Alternative Tab to finish setup"
         case .shortcutUnavailable:
             title = "Shortcut capture unavailable"
+        case .shortcutStopped:
+            title = "Shortcut capture stopped"
         case .focusUnavailable(let error):
             title = error
         }
@@ -319,7 +345,7 @@ extension AppDelegate {
             addItem("Grant Accessibility access…", action: #selector(openAccessibilitySettings), to: menu)
         case .restartRequired:
             addItem("Restart Alternative Tab", action: #selector(restart), to: menu)
-        case .shortcutUnavailable, .focusUnavailable:
+        case .shortcutUnavailable, .shortcutStopped, .focusUnavailable:
             addItem("Retry", action: #selector(retry), to: menu)
         case .starting, .active:
             break
@@ -357,7 +383,7 @@ extension AppDelegate {
         switch status {
         case .focusUnavailable:
             startWindowTracking()
-        case .shortcutUnavailable:
+        case .shortcutUnavailable, .shortcutStopped:
             startKeyboard()
         default:
             break
@@ -370,7 +396,7 @@ extension AppDelegate {
         stopKeyboard()
         checkPermission()
         switch status {
-        case .active, .shortcutUnavailable, .restartRequired:
+        case .active, .shortcutUnavailable, .shortcutStopped, .restartRequired:
             startKeyboard()
         default:
             updateMenu()

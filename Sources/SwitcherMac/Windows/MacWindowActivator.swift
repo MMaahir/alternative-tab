@@ -46,20 +46,17 @@ public final class MacWindowActivator: WindowActivator {
               runningApp.bundleIdentifier == window.bundleIdentifier || window.bundleIdentifier == nil
         else { throw WindowAdapterError.windowUnavailable(window.id) }
 
+        let cached = MacWindowCatalog.cachedWindow(for: window.id)
         try await WindowAccessibility.run {
-            try Self.activate(window, in: runningApp)
+            try Self.activate(window, in: runningApp, cached: cached)
         }
     }
 
-    nonisolated private static func activate(_ window: WindowInfo, in runningApp: NSRunningApplication) throws {
+    nonisolated private static func activate(
+        _ window: WindowInfo, in runningApp: NSRunningApplication, cached: MacWindowCatalog.CachedWindow?
+    ) throws {
         let app = WindowAccessibility.application(pid: window.pid)
-        let elements = try WindowAccessibility.windows(of: app)
-        let target = try elements.first { element in
-            WindowAccessibility.setTimeout(element)
-            guard let number = try WindowAccessibility.windowNumber(element) else { return false }
-            return WindowAccessibility.id(pid: window.pid, number: number) == window.id
-        }
-        guard let target else { throw WindowAdapterError.windowUnavailable(window.id) }
+        let target = try findWindow(window, in: app, cached: cached)
 
         // Pick the main window before app activation, then raise and focus it.
         AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -85,5 +82,23 @@ public final class MacWindowActivator: WindowActivator {
               WindowAccessibility.id(pid: window.pid, number: number) == window.id,
               try WindowAccessibility.attribute(kAXFrontmostAttribute, of: app) as? Bool == true
         else { throw WindowAdapterError.couldNotFocus(window.id) }
+    }
+
+    nonisolated private static func findWindow(
+        _ window: WindowInfo, in app: AXUIElement, cached: MacWindowCatalog.CachedWindow?
+    ) throws -> AXUIElement {
+        if let cached, cached.info.pid == window.pid,
+           let number = try? WindowAccessibility.windowNumber(cached.element),
+           WindowAccessibility.id(pid: window.pid, number: number) == window.id {
+            return cached.element
+        }
+
+        let target = try WindowAccessibility.windows(of: app).first { element in
+            WindowAccessibility.setTimeout(element)
+            guard let number = try WindowAccessibility.windowNumber(element) else { return false }
+            return WindowAccessibility.id(pid: window.pid, number: number) == window.id
+        }
+        guard let target else { throw WindowAdapterError.windowUnavailable(window.id) }
+        return target
     }
 }

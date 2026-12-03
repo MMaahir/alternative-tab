@@ -17,41 +17,57 @@ struct ShortcutTranslator {
     private static let chordModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
 
     private let modifier: CGEventFlags
-    private var isActive = false
+    private let modifierKeyCodes: (Int64, Int64)
+    private(set) var isActive = false
     private var consumedTabDown = false
     private var consumedEscapeDown = false
 
     init(shortcut: ShortcutConfig) {
         modifier = shortcut.modifier == .command ? .maskCommand : .maskAlternate
+        modifierKeyCodes = shortcut.modifier == .command ? (55, 54) : (58, 61)
+    }
+
+    mutating func cancelIfModifierIsUp(_ flags: CGEventFlags) -> ShortcutEvent? {
+        guard isActive, !flags.contains(modifier) else { return nil }
+        resetInteraction()
+        return .cancel
+    }
+
+    mutating func resetInteraction() {
+        isActive = false
     }
 
     mutating func handle(
         _ type: CGEventType,
         keyCode: Int64 = 0,
         flags: CGEventFlags = [],
-        isAutorepeat: Bool = false
+        isAutorepeat: Bool = false,
+        canOpen: @autoclosure () -> Bool = true
     ) -> Decision {
         switch type {
         case .flagsChanged:
             // The aggregate flag stays set until both sides of the modifier are up.
-            guard isActive, !flags.contains(modifier) else { return Decision() }
-            isActive = false
-            return Decision(.commit)
+            guard let cancellation = cancelIfModifierIsUp(flags) else { return Decision() }
+            let releasedModifier = keyCode == modifierKeyCodes.0 || keyCode == modifierKeyCodes.1
+            return Decision(releasedModifier ? .commit : cancellation)
         case .keyDown:
-            return keyDown(keyCode, flags: flags, isAutorepeat: isAutorepeat)
+            let cancellation = cancelIfModifierIsUp(flags)
+            let decision = keyDown(keyCode, flags: flags, isAutorepeat: isAutorepeat, canOpen: canOpen)
+            return Decision(cancellation ?? decision.event, consume: decision.consume)
         case .keyUp:
+            let cancellation = cancelIfModifierIsUp(flags)
             if keyCode == Self.tab, consumedTabDown {
                 consumedTabDown = false
-                return Decision(consume: true)
+                return Decision(cancellation, consume: true)
             }
             if keyCode == Self.escape, consumedEscapeDown {
                 consumedEscapeDown = false
-                return Decision(consume: true)
+                return Decision(cancellation, consume: true)
             }
-            return Decision()
+            return Decision(cancellation)
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             let event: ShortcutEvent? = isActive ? .cancel : nil
-            isActive = false
+            resetInteraction()
             consumedTabDown = false
             consumedEscapeDown = false
             return Decision(event)
@@ -60,25 +76,32 @@ struct ShortcutTranslator {
         }
     }
 
-    private mutating func keyDown(_ keyCode: Int64, flags: CGEventFlags, isAutorepeat: Bool) -> Decision {
+    private mutating func keyDown(
+        _ keyCode: Int64, flags: CGEventFlags, isAutorepeat: Bool, canOpen: () -> Bool
+    ) -> Decision {
         switch keyCode {
         case Self.tab:
+            if !isAutorepeat { consumedTabDown = false }
             let chord = flags.intersection(Self.chordModifiers)
             let backwards = chord.contains(.maskShift)
             guard chord.subtracting(.maskShift) == modifier,
                   !isAutorepeat || (isActive && consumedTabDown) else {
                 return Decision(consume: isAutorepeat && consumedTabDown)
             }
-            consumedTabDown = true
             if isActive {
+                consumedTabDown = true
                 return Decision(backwards ? .previous : .next, consume: true)
             }
+            guard canOpen() else { return Decision() }
+            consumedTabDown = true
+            consumedEscapeDown = false
             isActive = true
             return Decision(.open(backwards: backwards), consume: true)
         case Self.escape:
             if isAutorepeat {
                 return Decision(consume: consumedEscapeDown)
             }
+            consumedEscapeDown = false
             guard isActive else { return Decision() }
             consumedEscapeDown = true
             isActive = false

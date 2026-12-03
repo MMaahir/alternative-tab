@@ -16,8 +16,29 @@ swift build --configuration "$configuration" --product AlternativeTab
 bin_dir="$(swift build --configuration "$configuration" --show-bin-path)"
 
 app="$PWD/build/Alternative Tab.app"
-mkdir -p "$app/Contents/MacOS"
-install -m 755 "$bin_dir/AlternativeTab" "$app/Contents/MacOS/AlternativeTab"
-install -m 644 Resources/Info.plist "$app/Contents/Info.plist"
-codesign --force --sign "${SIGN_IDENTITY:--}" "$app"
+mkdir -p "$(dirname "$app")"
+staging="$(mktemp -d "$PWD/build/.alternative-tab.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+staged_app="$staging/Alternative Tab.app"
+mkdir -p "$staged_app/Contents/MacOS"
+install -m 755 "$bin_dir/AlternativeTab" "$staged_app/Contents/MacOS/AlternativeTab"
+install -m 644 Resources/Info.plist "$staged_app/Contents/Info.plist"
+codesign --force --sign "${SIGN_IDENTITY:--}" "$staged_app"
+codesign --verify --strict "$staged_app"
+
+swift - "$staged_app" "$app" <<'SWIFT'
+import Darwin
+
+let staged = CommandLine.arguments[1]
+let destination = CommandLine.arguments[2]
+if renameatx_np(AT_FDCWD, staged, AT_FDCWD, destination, UInt32(RENAME_EXCL)) != 0 {
+    // Swap atomically so the existing bundle stays in place if replacement fails.
+    guard errno == EEXIST,
+          renameatx_np(AT_FDCWD, staged, AT_FDCWD, destination, UInt32(RENAME_SWAP)) == 0 else {
+        perror("Replacing Alternative Tab.app")
+        exit(1)
+    }
+}
+SWIFT
+
 printf '%s\n' "$app"

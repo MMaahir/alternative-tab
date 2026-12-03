@@ -25,6 +25,10 @@ let package = Package(
         .executableTarget(name: "PanelPreview", dependencies: ["SwitcherCore", "SwitcherUI"]),
         .executableTarget(name: "WindowProbe", dependencies: ["SwitcherCore", "SwitcherMac"]),
         .testTarget(
+            name: "AlternativeTabTests",
+            dependencies: ["AlternativeTab", "SwitcherCore"]
+        ),
+        .testTarget(
             name: "SwitcherCoreTests",
             dependencies: ["SwitcherCore", "SwitcherFakes"]
         ),

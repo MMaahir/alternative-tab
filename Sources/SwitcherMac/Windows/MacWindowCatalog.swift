@@ -1,41 +1,56 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import SwitcherCore
 
 @MainActor
 public final class MacWindowCatalog: WindowCatalog {
-    private var knownWindows: [WindowID: WindowInfo] = [:]
-    private var refresh: Task<[WindowInfo], any Error>?
+    private static let fallbackInterval: Duration = .seconds(5)
+    private static var knownWindows: [WindowID: CachedWindow] = [:]
+    private static var successfulReads: [pid_t: AppSnapshot] = [:]
+    private static var refresh: Task<[WindowInfo], any Error>?
 
     public init() {}
 
     public func currentSpaceWindows() async throws -> [WindowInfo] {
         try WindowAccessibility.requireWindowIdentity()
         try WindowAccessibility.requirePermission()
-        if let refresh { return try await refresh.value }
+        if let refresh = Self.refresh { return try await refresh.value }
 
-        let refresh = Task { try await readCurrentSpace() }
-        self.refresh = refresh
-        defer { self.refresh = nil }
+        let refresh = Task { try await Self.readCurrentSpace() }
+        Self.refresh = refresh
+        defer { Self.refresh = nil }
         return try await refresh.value
     }
 
-    private func readCurrentSpace() async throws -> [WindowInfo] {
+    static func cachedWindow(for id: WindowID) -> CachedWindow? {
+        knownWindows[id]
+    }
+
+    private static func readCurrentSpace() async throws -> [WindowInfo] {
         let initialWindows = try await WindowAccessibility.run {
-            try Self.windowList(options: .optionAll)
+            try Self.windowList(options: .optionOnScreenOnly)
         }
 
-        let windowsByOwner = Dictionary(grouping: initialWindows.filter(\.isOnScreen), by: \.pid)
+        let windowsByOwner = Dictionary(grouping: initialWindows, by: \.pid)
         var updatedWindows = knownWindows
-        await withTaskGroup(of: AppRead?.self) { group in
+        var updatedReads = successfulReads
+        let now = ContinuousClock.now
+        let didRead = await withTaskGroup(of: AppRead?.self) { group in
             for (pid, windows) in windowsByOwner {
                 guard let app = NSRunningApplication(processIdentifier: pid),
                       app.isEligibleForWindowSwitching
                 else { continue }
 
+                let numbers = Set(windows.map(\.number))
+                if let previous = successfulReads[pid],
+                   previous.numbers == numbers,
+                   now - previous.completedAt < fallbackInterval {
+                    continue
+                }
+
                 let name = app.localizedName ?? "Process \(pid)"
                 let bundleIdentifier = app.bundleIdentifier
-                let numbers = Set(windows.map(\.number))
                 let checkedIDs = windows.map(\.id)
                 group.addTask {
                     // Read each app independently so an AX timeout only interrupts that app.
@@ -43,42 +58,79 @@ public final class MacWindowCatalog: WindowCatalog {
                         guard let details = try Self.readWindows(
                             pid: pid, name: name, bundleIdentifier: bundleIdentifier, numbers: numbers
                         ) else { return nil }
-                        return AppRead(checkedIDs: checkedIDs, details: details)
+                        return AppRead(
+                            pid: pid,
+                            snapshot: AppSnapshot(numbers: numbers, completedAt: .now),
+                            checkedIDs: checkedIDs,
+                            details: details
+                        )
                     }
                 }
             }
 
+            let didRead = !group.isEmpty
             for await read in group {
                 guard let read else { continue }
+                updatedReads[read.pid] = read.snapshot
                 for id in read.checkedIDs {
                     updatedWindows.removeValue(forKey: id)
                 }
                 updatedWindows.merge(read.details) { _, current in current }
             }
+            return didRead
         }
 
         // The active Space can change during AX reads. Use the latest on-screen order.
-        // Keep cached details for windows on other Spaces until those windows close.
-        let visibleWindows = try await WindowAccessibility.run {
-            try Self.windowList(options: .optionOnScreenOnly)
+        var visibleWindows = initialWindows
+        if didRead {
+            visibleWindows = try await WindowAccessibility.run {
+                try Self.windowList(options: .optionOnScreenOnly)
+            }
         }
-        let openIDs = Set(initialWindows.map(\.id)).union(visibleWindows.map(\.id))
-        knownWindows = updatedWindows.filter { openIDs.contains($0.key) }
-        let eligiblePIDs = Set(visibleWindows.map(\.pid)).filter { pid in
+
+        // Check for off-screen windows only when a cached ID is missing.
+        var openIDs = Set(visibleWindows.map(\.id))
+        if updatedWindows.keys.contains(where: { !openIDs.contains($0) }) {
+            let allIDs = try await WindowAccessibility.run {
+                try Set(Self.windowList(options: .optionAll).map(\.id))
+            }
+            openIDs.formUnion(allIDs)
+        }
+        let eligiblePIDs = Set(visibleWindows.map(\.pid)).union(updatedWindows.values.map(\.info.pid)).filter { pid in
             NSRunningApplication(processIdentifier: pid)?.isEligibleForWindowSwitching == true
         }
-        return visibleWindows.compactMap { eligiblePIDs.contains($0.pid) ? knownWindows[$0.id] : nil }
+        knownWindows = updatedWindows.filter { openIDs.contains($0.key) && eligiblePIDs.contains($0.value.info.pid) }
+
+        // Refresh again if the visible IDs changed while Accessibility was reading.
+        let visibleByOwner = Dictionary(grouping: visibleWindows, by: \.pid)
+        successfulReads = updatedReads.filter { pid, snapshot in
+            guard eligiblePIDs.contains(pid), let windows = visibleByOwner[pid] else { return false }
+            return snapshot.numbers == Set(windows.map(\.number))
+        }
+        return visibleWindows.compactMap { knownWindows[$0.id]?.info }
+    }
+
+    private struct AppSnapshot: Sendable {
+        let numbers: Set<CGWindowID>
+        let completedAt: ContinuousClock.Instant
     }
 
     private struct AppRead: Sendable {
+        let pid: pid_t
+        let snapshot: AppSnapshot
         let checkedIDs: [WindowID]
-        let details: [WindowID: WindowInfo]
+        let details: [WindowID: CachedWindow]
+    }
+
+    // The worker sets the timeout before publishing the element.
+    struct CachedWindow: @unchecked Sendable {
+        let info: WindowInfo
+        let element: AXUIElement
     }
 
     private struct ServerWindow: Sendable {
         let pid: pid_t
         let number: CGWindowID
-        let isOnScreen: Bool
 
         var id: WindowID { WindowAccessibility.id(pid: pid, number: number) }
     }
@@ -100,19 +152,17 @@ public final class MacWindowCatalog: WindowCatalog {
                   !frame.isEmpty
             else { return nil }
 
-            return ServerWindow(
-                pid: pid, number: number, isOnScreen: entry[kCGWindowIsOnscreen as String] as? Bool == true
-            )
+            return ServerWindow(pid: pid, number: number)
         }
     }
 
     nonisolated private static func readWindows(
         pid: pid_t, name: String, bundleIdentifier: String?, numbers: Set<CGWindowID>
-    ) throws -> [WindowID: WindowInfo]? {
+    ) throws -> [WindowID: CachedWindow]? {
         let deadline = ContinuousClock.now + .milliseconds(500)
         let app = WindowAccessibility.application(pid: pid)
         var remaining = numbers
-        var result: [WindowID: WindowInfo] = [:]
+        var result: [WindowID: CachedWindow] = [:]
         for element in try WindowAccessibility.windows(of: app) {
             guard !remaining.isEmpty else { break }
             guard ContinuousClock.now < deadline else { return nil }
@@ -124,10 +174,10 @@ public final class MacWindowCatalog: WindowCatalog {
             guard ContinuousClock.now < deadline else { return nil }
             guard let title = try WindowAccessibility.standardWindowTitle(element) else { continue }
             let id = WindowAccessibility.id(pid: pid, number: number)
-            result[id] = WindowInfo(
-                id: id, pid: pid, appName: name, title: title, bundleIdentifier: bundleIdentifier
-            )
+            let info = WindowInfo(id: id, pid: pid, appName: name, title: title, bundleIdentifier: bundleIdentifier)
+            result[id] = CachedWindow(info: info, element: element)
         }
+        guard ContinuousClock.now < deadline else { return nil }
         return result
     }
 }

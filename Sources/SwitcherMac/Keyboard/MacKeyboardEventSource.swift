@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 import OSLog
 import SwitcherCore
+import Synchronization
 
 @MainActor
 public final class MacKeyboardEventSource: KeyboardEventSource {
@@ -27,7 +28,12 @@ public final class MacKeyboardEventSource: KeyboardEventSource {
         let thread: KeyboardTapThread
     }
 
+    private final class OpenGate: Sendable {
+        let allowed = Atomic(true)
+    }
+
     private let logger = Logger(subsystem: "AlternativeTab", category: "Keyboard")
+    private let openGate = OpenGate()
     private var capture: Capture?
 
     public init() {}
@@ -41,14 +47,24 @@ public final class MacKeyboardEventSource: KeyboardEventSource {
         shortcut: ShortcutConfig,
         onEvent: @escaping @MainActor (ShortcutEvent) -> Void
     ) throws(StartError) {
+        try start(shortcut: shortcut, onFailure: {}, onEvent: onEvent)
+    }
+
+    public func start(
+        shortcut: ShortcutConfig,
+        onFailure: @escaping @MainActor () -> Void,
+        onEvent: @escaping @MainActor (ShortcutEvent) -> Void
+    ) throws(StartError) {
         guard capture == nil else { return }
 
         let id = UUID()
         let thread = try KeyboardTapThread(
             shortcut: shortcut,
-            deliver: { [weak self] event in
+            canOpen: { [openGate] in openGate.allowed.load(ordering: .acquiring) },
+            deliver: { [weak self] event, generation in
                 DispatchQueue.main.async {
-                    guard self?.capture?.id == id else { return }
+                    guard let capture = self?.capture, capture.id == id,
+                          capture.thread.isCurrentInteraction(generation) else { return }
                     onEvent(event)
                 }
             },
@@ -57,10 +73,19 @@ public final class MacKeyboardEventSource: KeyboardEventSource {
                     guard let self, self.capture?.id == id else { return }
                     self.capture = nil
                     self.logger.error("The keyboard event tap stopped. Shortcut capture must be restarted.")
+                    onFailure()
                 }
             }
         )
         capture = Capture(id: id, thread: thread)
+    }
+
+    public func setCanOpen(_ allowed: Bool) {
+        openGate.allowed.store(allowed, ordering: .releasing)
+    }
+
+    public func resetInteraction() {
+        capture?.thread.resetInteraction()
     }
 
     public func stop() {

@@ -8,22 +8,37 @@ import Synchronization
 final class KeyboardTapThread: Sendable {
     typealias StartError = MacKeyboardEventSource.StartError
 
-    private let startup = Mutex<Result<CFRunLoop, StartError>?>(nil)
+    // Other threads only schedule blocks and wake this run loop.
+    private struct RunningTap: @unchecked Sendable {
+        let runLoop: CFRunLoop
+        let reset: @Sendable () -> Void
+    }
+
+    private let startup = Mutex<Result<RunningTap, StartError>?>(nil)
     private let finished = DispatchGroup()
+    private let interactionGeneration = Atomic<UInt64>(0)
 
     init(
         shortcut: ShortcutConfig,
-        deliver: @escaping @Sendable (ShortcutEvent) -> Void,
+        canOpen: @escaping @Sendable () -> Bool,
+        deliver: @escaping @Sendable (ShortcutEvent, UInt64) -> Void,
         didExit: @escaping @Sendable () -> Void
     ) throws(StartError) {
         let ready = DispatchSemaphore(value: 0)
         finished.enter()
         let thread = Thread {
             defer { self.finished.leave() }
-            let tap = KeyboardTap(shortcut: shortcut, deliver: deliver)
+            let tap = KeyboardTap(
+                shortcut: shortcut, canOpen: canOpen, generation: {
+                    self.interactionGeneration.load(ordering: .acquiring)
+                }, deliver: deliver
+            )
             do throws(StartError) {
                 try tap.run {
-                    self.startup.withLock { $0 = .success(CFRunLoopGetCurrent()) }
+                    let running = RunningTap(runLoop: CFRunLoopGetCurrent()) { [weak tap] in
+                        tap?.synchronizeInteraction()
+                    }
+                    self.startup.withLock { $0 = .success(running) }
                     ready.signal()
                 }
                 didExit()
@@ -46,27 +61,52 @@ final class KeyboardTapThread: Sendable {
         }
     }
 
+    func isCurrentInteraction(_ generation: UInt64) -> Bool {
+        interactionGeneration.load(ordering: .relaxed) == generation
+    }
+
+    func resetInteraction() {
+        // Reject events already queued for the main actor and reset before handling more input.
+        interactionGeneration.wrappingAdd(1, ordering: .releasing)
+        startup.withLock { result in
+            guard case .success(let running) = result else { return }
+            CFRunLoopPerformBlock(running.runLoop, CFRunLoopMode.defaultMode.rawValue, running.reset)
+            CFRunLoopWakeUp(running.runLoop)
+        }
+    }
+
     func stop() {
         startup.withLock { result in
-            guard case .success(let runLoop) = result else { return }
+            guard case .success(let running) = result else { return }
             // Queue the stop so it also works before the worker enters CFRunLoopRun.
-            CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) {
+            CFRunLoopPerformBlock(running.runLoop, CFRunLoopMode.defaultMode.rawValue) {
                 CFRunLoopStop(CFRunLoopGetCurrent())
             }
-            CFRunLoopWakeUp(runLoop)
+            CFRunLoopWakeUp(running.runLoop)
         }
         finished.wait()
     }
 }
 
-/// The tap thread owns this object for the lifetime of its run loop.
-private final class KeyboardTap {
+/// All mutable state is accessed only on the tap thread, including queued resets.
+private final class KeyboardTap: @unchecked Sendable {
     private var translator: ShortcutTranslator
-    private let deliver: @Sendable (ShortcutEvent) -> Void
+    private let canOpen: @Sendable () -> Bool
+    private let generation: @Sendable () -> UInt64
+    private let deliver: @Sendable (ShortcutEvent, UInt64) -> Void
     private var port: CFMachPort?
+    private var currentGeneration: UInt64 = 0
+    private var watchdog: Timer?
 
-    init(shortcut: ShortcutConfig, deliver: @escaping @Sendable (ShortcutEvent) -> Void) {
+    init(
+        shortcut: ShortcutConfig,
+        canOpen: @escaping @Sendable () -> Bool,
+        generation: @escaping @Sendable () -> UInt64,
+        deliver: @escaping @Sendable (ShortcutEvent, UInt64) -> Void
+    ) {
         translator = ShortcutTranslator(shortcut: shortcut)
+        self.canOpen = canOpen
+        self.generation = generation
         self.deliver = deliver
     }
 
@@ -103,12 +143,44 @@ private final class KeyboardTap {
         CGEvent.tapEnable(tap: tap, enable: true)
         guard CGEvent.tapIsEnabled(tap: tap) else { throw .tapEnableFailed }
         onReady()
+        defer { watchdog?.invalidate() }
         CFRunLoopRun()
     }
 
+    func synchronizeInteraction() {
+        let latest = generation()
+        guard currentGeneration != latest else { return }
+        currentGeneration = latest
+        translator.resetInteraction()
+        updateWatchdog()
+    }
+
+    private func updateWatchdog() {
+        guard translator.isActive else {
+            watchdog?.invalidate()
+            watchdog = nil
+            return
+        }
+        guard watchdog == nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.synchronizeInteraction()
+            guard self.translator.isActive else { return }
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            if let cancellation = self.translator.cancelIfModifierIsUp(flags) {
+                self.deliver(cancellation, self.currentGeneration)
+                self.updateWatchdog()
+            }
+        }
+        watchdog = timer
+        RunLoop.current.add(timer, forMode: .default)
+    }
+
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        synchronizeInteraction()
+        defer { updateWatchdog() }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let cancellation = translator.handle(type).event { deliver(cancellation) }
+            if let cancellation = translator.handle(type).event { deliver(cancellation, currentGeneration) }
             if let port {
                 CGEvent.tapEnable(tap: port, enable: true)
                 if !CGEvent.tapIsEnabled(tap: port) { CFRunLoopStop(CFRunLoopGetCurrent()) }
@@ -120,9 +192,10 @@ private final class KeyboardTap {
             type,
             keyCode: event.getIntegerValueField(.keyboardEventKeycode),
             flags: event.flags,
-            isAutorepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            isAutorepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            canOpen: canOpen()
         )
-        if let shortcutEvent = decision.event { deliver(shortcutEvent) }
+        if let shortcutEvent = decision.event { deliver(shortcutEvent, currentGeneration) }
         return decision.consume ? nil : Unmanaged.passUnretained(event)
     }
 }
