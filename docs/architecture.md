@@ -63,12 +63,12 @@ Previews need Screen Recording access. The capture adapter lives in `SwitcherMac
 1. On `showPanel`, the app reads cached frames from memory and shows the panel. Tiles without a cached frame show the app icon in the preview area. If the last access check failed, the panel uses the icon and title layout.
 2. After the panel is on screen, the app starts a capture session for up to 16 windows from the front of the snapshot. Windows on other Spaces and minimized windows are skipped and keep their cached frame or icon.
 3. The adapter checks access off the main thread, then lists on-screen windows. It starts one ScreenCaptureKit stream per window at up to 5 frames per second and at most 400 by 240 pixels. It copies each frame and delivers it on the main actor. Unchanged windows send no new frames.
-4. Each new frame updates its tile and the cache. The cache keeps the newest frame for up to 24 windows, about 10 MB at most. It drops windows that leave the recent list.
-5. On `hidePanel`, a session reset, or a Space change, the app stops every stream. Each panel session has a number. Frames from an earlier session are dropped, even if they arrive after a new panel opens. A stream that finishes starting after its session ended stops itself. If a window closes during capture, its stream ends and the tile keeps the last frame.
+4. Each new frame updates its tile and the cache. The cache keeps the newest frame for up to 24 windows, about 10 MB at most. After each successful catalog snapshot, the app drops cached frames for windows that left the recent list. The panel does not need to open first.
+5. On `hidePanel`, a session reset, or a Space change, the app stops every stream. Hiding the panel also removes its tiles, so a hidden panel holds no frames. Each panel session has a number. Frames from an earlier session are dropped, even if they arrive after a new panel opens. A stream that finishes starting after its session ended stops itself. If a window closes during capture, its stream ends and the tile keeps the last frame.
 
-No capture runs while the panel is hidden. The cache only holds the last frames from earlier panel sessions, so a window's first preview appears a moment after the panel opens.
+No capture runs while the panel is hidden. The cache only holds the last frames from earlier panel sessions, so a window's first preview appears a moment after the panel opens. Losing Accessibility or Screen Recording access empties the cache. Nothing is written to disk.
 
-The app asks for Screen Recording once, the first time the shortcut starts working. After that, the menu offers `Allow Screen Recording for previews…`, which opens System Settings. The access check takes a few milliseconds, so it runs at launch and in the background each time the panel opens, never on the show path.
+The app asks for Screen Recording once, the first time the shortcut starts working. After that, the menu offers `Allow Screen Recording for previews…`, which opens System Settings. The access check takes a few milliseconds, so it runs at launch and in the background each time the panel opens, never on the show path. While previews are on, the two-second permission timer also runs the check off the main thread. If access is gone, the app clears the cache, so the next panel shows icons.
 
 ## Window scope
 
