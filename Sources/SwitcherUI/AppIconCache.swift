@@ -9,10 +9,10 @@ final class AppIconCache {
     init() {
         let workspace = NSWorkspace.shared
         refresh(from: workspace.runningApplications)
-        observation = workspace.observe(\.runningApplications, options: [.new]) { [weak self] _, change in
-            guard let applications = change.newValue else { return }
+        observation = workspace.observe(\.runningApplications) { [weak self] _, _ in
             Task { @MainActor in
-                self?.refresh(from: applications)
+                // KVO can report just the changed apps. Refresh from the full list.
+                self?.refresh(from: NSWorkspace.shared.runningApplications)
             }
         }
     }
