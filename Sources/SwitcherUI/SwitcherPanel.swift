@@ -56,7 +56,8 @@ public final class SwitcherPanel {
     }
 
     /// Shows the snapshot centered on the display under the pointer.
-    public func show(items: [WindowInfo], selectedIndex: Int) {
+    /// Pass `previews` to use preview tiles with any cached frames. Nil keeps the icon layout.
+    public func show(items: [WindowInfo], selectedIndex: Int, previews: [WindowID: CGImage]? = nil) {
         let pointer = NSEvent.mouseLocation
         guard !items.isEmpty,
               let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main
@@ -69,9 +70,10 @@ public final class SwitcherPanel {
         let padding = Self.padding
         let gap = Self.gap
         let maxWidth = floor(available.width * 0.9)
-        let tileWidth = min(WindowRow.size.width, max(1, maxWidth - 2 * padding))
+        let tileSize = previews == nil ? WindowRow.size : WindowRow.previewSize
+        let tileWidth = min(tileSize.width, max(1, maxWidth - 2 * padding))
         let columns = max(1, min(items.count, Int((maxWidth - 2 * padding + gap) / (tileWidth + gap))))
-        let tileHeight = WindowRow.size.height
+        let tileHeight = tileSize.height
         let rows = (items.count - 1) / columns + 1
         let width = CGFloat(columns) * (tileWidth + gap) - gap + 2 * padding
         let gridHeight = CGFloat(rows) * (tileHeight + gap) - gap + 2 * padding
@@ -92,7 +94,9 @@ public final class SwitcherPanel {
                     y: padding + CGFloat(index / columns) * (tileHeight + gap),
                     width: tileWidth,
                     height: tileHeight
-                )
+                ),
+                showsPreview: previews != nil,
+                preview: previews?[window.id]
             )
             tile.onHover = { [weak self] in self?.onHover?(index) }
             tile.onClick = { [weak self] in self?.onClick?(index) }
@@ -119,6 +123,14 @@ public final class SwitcherPanel {
     public func updateSelection(index: Int) {
         guard panel.isVisible else { return }
         applySelection(index: index)
+    }
+
+    /// Replaces the preview of a visible tile with a newer frame.
+    public func updatePreview(_ image: CGImage, for id: WindowID) {
+        guard panel.isVisible else { return }
+        for tile in tiles where tile.windowID == id {
+            tile.setPreview(image)
+        }
     }
 
     /// Removes the panel from the screen.
